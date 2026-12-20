@@ -1,0 +1,7 @@
+{
+  "name": "firefly-audio-capture",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FIREFLY cloud gaming - system audio loopback capture (Electron, muted locally) -> Opus -> local WebSocket",
+  "main": "main.js"
+}

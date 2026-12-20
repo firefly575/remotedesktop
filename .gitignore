@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Build outputs / binaries
+client/dist/
+android/build/
+android/dist/
+host/bin/
+host/drivers/
+
+# Secrets & certificates
+host/certs/
+*.keystore
+*.key
+*.pem
+
+# Runtime data & logs
+host/data/
+host/logs/
+_backup/
+*.log
+
+# Local handover notes (may contain credentials)
+HANDOVER-*.md

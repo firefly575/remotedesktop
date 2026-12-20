@@ -1,0 +1,7 @@
+{
+  "name": "firefly-icon-mirror",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FIREFLY cloud gaming - desktop icon mirror layer for the virtual display",
+  "main": "main.js"
+}

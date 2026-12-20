@@ -1,0 +1,42 @@
+{
+  "name": "yinghuo-cloudplay-client",
+  "version": "1.0.0",
+  "description": "萤火云游戏 · 玩家端（Windows 桌面软件）",
+  "main": "main.js",
+  "author": "Yinghuo",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.yinghuo.cloudplay.client",
+    "productName": "萤火云游戏",
+    "artifactName": "萤火云游戏-玩家端-${version}.${ext}",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "setup.html",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "icon.ico"
+    },
+    "portable": {
+      "artifactName": "萤火云游戏-玩家端-${version}.exe"
+    }
+  }
+}

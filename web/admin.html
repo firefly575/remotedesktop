@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070b16">
+  <title>萤火云游戏 · 服务端控制台</title>
+  <link rel="icon" href="/static/icon-192.png" type="image/png">
+  <link rel="stylesheet" href="/static/admin.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <div class="logo"><span>萤</span></div>
+      <div>
+        <h1>萤火云游戏 · 服务端</h1>
+        <p>FIREFLY CLOUD PLAY · HOST CONSOLE</p>
+      </div>
+    </div>
+    <div class="top-status">
+      <span class="pill ok" id="pillServer"><i></i>服务运行中</span>
+      <span class="pill" id="pillEncoder"><i></i>编码器空闲</span>
+      <span class="pill" id="pillPlayer"><i></i>暂无玩家</span>
+      <a class="btn ghost sm" href="/" target="_blank" rel="noopener">打开玩家轻端 ↗</a>
+    </div>
+  </header>
+
+  <main>
+    <!-- 玩家入口 + 运行概况 -->
+    <section class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <h2>玩家入口</h2>
+          <span class="tag">Tailscale 私网</span>
+        </div>
+        <div class="entry-body">
+          <div class="qr-box"><img id="qrImg" alt="玩家入口二维码"></div>
+          <div class="entry-info">
+            <div class="url-row">
+              <input id="playerUrl" readonly value="加载中…">
+              <button class="btn primary sm" id="btnCopyUrl">复制链接</button>
+            </div>
+            <div class="addr-list">
+              <div><span>Tailscale</span><b id="addrTs">-</b></div>
+              <div><span>局域网</span><b id="addrLan">-</b></div>
+              <div><span>端口</span><b id="addrPort">-</b></div>
+            </div>
+            <p class="hint">把链接发给对方，或让对方用手机扫码：连接同一 Tailscale 私网后即可打开玩家轻端。首页「游戏」栏目只能玩白名单里的游戏；「控制电脑」栏目可远程操作主机当前桌面，不会启动或结束任何程序，请谨慎发给信任的人。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>运行概况</h2>
+          <span class="tag" id="versionTag">v-</span>
+        </div>
+        <div class="stat-grid">
+          <div class="stat"><span>服务运行时长</span><b id="stUptime">-</b></div>
+          <div class="stat"><span>当前运行游戏</span><b id="stGame">未运行</b></div>
+          <div class="stat"><span>在线玩家</span><b id="stPlayer">无</b></div>
+          <div class="stat"><span>当前模式</span><b id="stMode">未连接</b></div>
+          <div class="stat"><span>采集源</span><b id="stCapture">空闲</b></div>
+          <div class="stat"><span>画面编码</span><b id="stFps">空闲</b></div>
+        </div>
+        <div class="runtime-row" id="runtimeRow" hidden>
+          <button class="btn danger sm" id="btnStopGame">结束主机上的游戏</button>
+        </div>
+        <div class="enc-error" id="encError" hidden></div>
+      </div>
+    </section>
+
+    <!-- 游戏白名单 -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>游戏白名单</h2>
+          <p class="sub">只有白名单里且处于「启用」状态的游戏，玩家轻端才能看到并启动；主机上的其它程序对方碰不到。</p>
+        </div>
+        <div class="head-actions">
+          <button class="btn ghost sm" id="btnScan">扫描文件夹添加</button>
+          <button class="btn ghost sm" id="btnAddGame">＋ 添加游戏</button>
+          <button class="btn primary sm" id="btnSaveGames">保存白名单</button>
+        </div>
+      </div>
+      <div class="games-list" id="gamesList"></div>
+      <div class="empty" id="gamesEmpty" hidden>白名单还是空的，点击右上角「添加游戏」或「扫描文件夹添加」。</div>
+      <div class="dirty-bar" id="dirtyBar" hidden>
+        <span>有未保存的修改</span>
+        <button class="btn primary sm" id="btnSaveGames2">保存白名单</button>
+      </div>
+    </section>
+
+    <!-- 设置 -->
+    <section class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <h2>串流画质</h2>
+          <span class="tag">保存后正在玩的玩家会自动重连</span>
+        </div>
+        <div class="form">
+          <label class="field">
+            <span>分辨率</span>
+            <select id="cfgRes">
+              <option value="960x540">960 × 540（省流量）</option>
+              <option value="1280x720">1280 × 720（推荐）</option>
+              <option value="1600x900">1600 × 900</option>
+              <option value="1920x1080">1920 × 1080（高画质）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>帧率</span>
+            <select id="cfgFps">
+              <option value="24">24 fps</option>
+              <option value="30">30 fps（推荐）</option>
+              <option value="45">45 fps</option>
+              <option value="60">60 fps</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>码率上限 <b id="cfgBrLabel">6000 kbps</b></span>
+            <input type="range" id="cfgBr" min="1000" max="15000" step="500">
+          </label>
+          <label class="check"><input type="checkbox" id="cfgCursor"><span>画面中叠加主机鼠标指针（建议关闭：客户端显示本地指针，避免重影/闪烁）</span></label>
+          <div class="form-actions">
+            <button class="btn primary" id="btnSaveStream">保存并应用</button>
+            <span class="saved-tip" id="streamTip">已保存 ✓</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>访问口令</h2>
+          <span class="tag">可选</span>
+        </div>
+        <div class="form">
+          <label class="field">
+            <span>玩家进入时需要输入的口令（留空 = 不验证）</span>
+            <input type="text" id="cfgKey" placeholder="例如 firefly-2026" autocomplete="off" maxlength="64">
+          </label>
+          <div class="form-actions">
+            <button class="btn primary" id="btnSaveKey">保存口令</button>
+            <span class="saved-tip" id="keyTip">已保存 ✓</span>
+          </div>
+          <p class="hint">不设口令时，任何能连上你 Tailscale 私网的设备都可以直接进入玩家轻端。控制台本身始终只允许在主机本机（127.0.0.1）打开。</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>控制电脑权限</h2>
+          <span class="tag">独立于访问口令</span>
+        </div>
+        <div class="form">
+          <label class="check"><input type="checkbox" id="cfgDesktopEnabled"><span>允许玩家远程控制主机桌面（关闭后该栏目不可用）</span></label>
+          <label class="field">
+            <span>令牌</span>
+            <input type="text" id="cfgDesktopToken" placeholder="例如 firefly" autocomplete="off" maxlength="64">
+          </label>
+          <label class="field">
+            <span>密码</span>
+            <input type="password" id="cfgDesktopPassword" placeholder="留空则玩家只需输入令牌" autocomplete="off" maxlength="128">
+          </label>
+          <div class="form-actions">
+            <button class="btn primary" id="btnSaveDesktopAuth">保存权限</button>
+            <span class="saved-tip" id="desktopAuthTip">已保存 ✓</span>
+          </div>
+          <p class="hint">密码留空时玩家只需输入令牌，玩家端不会显示密码框；填写密码后则令牌和密码都要正确。验证通过后凭证绑定其来源 IP、10 分钟内有效。此凭证与上方访问口令互相独立，游戏模式不受影响。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 日志 -->
+    <section class="card">
+      <div class="card-head">
+        <h2>运行日志</h2>
+        <div class="head-actions">
+          <button class="btn ghost sm" id="btnRefreshLog">刷新</button>
+        </div>
+      </div>
+      <pre class="log-box" id="logBox">加载中…</pre>
+    </section>
+  </main>
+
+  <!-- 扫描文件夹弹窗 -->
+  <div class="modal" id="scanModal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>扫描文件夹添加游戏</h3>
+        <button class="icon-btn" id="scanClose" title="关闭">✕</button>
+      </div>
+      <p class="modal-sub">填写主机本机的游戏文件夹路径（最多向下找 3 层目录里的 .exe）。</p>
+      <div class="scan-row">
+        <input type="text" id="scanDir" placeholder="例如 A:\TapTap\PC Games 或 G:\Games" autocomplete="off">
+        <button class="btn primary" id="scanGo">扫描</button>
+      </div>
+      <div class="scan-status" id="scanStatus"></div>
+      <div class="scan-list" id="scanList"></div>
+      <div class="modal-foot">
+        <span id="scanCount"></span>
+        <button class="btn ghost" id="scanCancel">取消</button>
+        <button class="btn primary" id="scanAdd" disabled>添加所选</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+  <script src="/static/admin.js"></script>
+</body>
+</html>

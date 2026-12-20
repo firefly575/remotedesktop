@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>连接设置 · 萤火云游戏</title>
+  <style>
+    :root {
+      --bg: #070b16;
+      --card: #0e1526;
+      --line: #1e2a44;
+      --txt: #e6ecff;
+      --sub: #8b96b8;
+      --acc: #5b8cff;
+      --acc2: #7c5bff;
+      --ok: #38d39f;
+      --bad: #ff6b6b;
+    }
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+      background:
+        radial-gradient(1200px 600px at 20% -10%, rgba(91,140,255,.18), transparent 60%),
+        radial-gradient(900px 500px at 90% 110%, rgba(124,91,255,.16), transparent 60%),
+        var(--bg);
+      color: var(--txt);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 520px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 36px 34px;
+      box-shadow: 0 20px 60px rgba(0,0,0,.5);
+    }
+    .logo {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 8px;
+    }
+    .logo .mark {
+      width: 46px; height: 46px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, var(--acc), var(--acc2));
+      display: flex; align-items: center; justify-content: center;
+      font-size: 24px;
+      box-shadow: 0 8px 24px rgba(91,140,255,.4);
+    }
+    .logo h1 { font-size: 20px; margin: 0; font-weight: 700; }
+    .logo p { margin: 2px 0 0; font-size: 12px; color: var(--sub); letter-spacing: .5px; }
+    .hint {
+      margin: 18px 0;
+      padding: 12px 16px;
+      border-radius: 10px;
+      background: rgba(255,107,107,.08);
+      border: 1px solid rgba(255,107,107,.25);
+      color: var(--bad);
+      font-size: 13px;
+      line-height: 1.6;
+      display: none;
+    }
+    .hint.show { display: block; }
+    label {
+      display: block;
+      font-size: 13px;
+      color: var(--sub);
+      margin: 18px 0 8px;
+    }
+    input[type="text"] {
+      width: 100%;
+      padding: 13px 14px;
+      font-size: 15px;
+      color: var(--txt);
+      background: #0a101f;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      outline: none;
+      transition: border-color .15s;
+    }
+    input[type="text"]:focus { border-color: var(--acc); }
+    .tip {
+      font-size: 12px;
+      color: var(--sub);
+      margin-top: 8px;
+      line-height: 1.6;
+    }
+    .row {
+      display: flex;
+      gap: 12px;
+      margin-top: 24px;
+    }
+    button {
+      flex: 1;
+      padding: 13px;
+      font-size: 15px;
+      border-radius: 10px;
+      border: none;
+      cursor: pointer;
+      font-weight: 600;
+      transition: transform .1s, opacity .15s;
+    }
+    button:active { transform: translateY(1px); }
+    .primary {
+      background: linear-gradient(135deg, var(--acc), var(--acc2));
+      color: #fff;
+      box-shadow: 0 8px 20px rgba(91,140,255,.35);
+    }
+    .ghost {
+      background: transparent;
+      color: var(--sub);
+      border: 1px solid var(--line);
+    }
+    .status { font-size: 13px; margin-top: 14px; min-height: 18px; }
+    .status.ok { color: var(--ok); }
+    .status.bad { color: var(--bad); }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">
+      <div class="mark">萤</div>
+      <div>
+        <h1>萤火云游戏</h1>
+        <p>FIREFLY CLOUD PLAY · 连接设置</p>
+      </div>
+    </div>
+
+    <div class="hint" id="hint"></div>
+
+    <label for="url">服务端地址</label>
+    <input type="text" id="url" placeholder="http://HOST_TAILSCALE_IP:8765/" spellcheck="false">
+    <div class="tip">
+      填主机（服务端）的 Tailscale 地址。默认 <b>http://HOST_TAILSCALE_IP:8765/</b>。<br>
+      需先在本机安装并登录 Tailscale、加入与主机同一个网络，才能连通。
+    </div>
+
+    <div class="row">
+      <button class="ghost" id="btnDefault">恢复默认</button>
+      <button class="primary" id="btnSave">保存并连接</button>
+    </div>
+    <div class="status" id="status"></div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const input = $('url');
+    const status = $('status');
+    let defaultUrl = 'http://HOST_TAILSCALE_IP:8765/';
+
+    // 读取当前配置 + 可能的错误提示
+    (async () => {
+      const cfg = await window.cloudplay.getConfig();
+      defaultUrl = cfg.defaultUrl || defaultUrl;
+      input.value = cfg.url || defaultUrl;
+      const params = new URLSearchParams(location.search);
+      const hint = params.get('hint');
+      if (hint) {
+        $('hint').textContent = hint;
+        $('hint').classList.add('show');
+      }
+    })();
+
+    function setStatus(cls, text) {
+      status.className = 'status ' + cls;
+      status.textContent = text;
+    }
+
+    $('btnDefault').addEventListener('click', () => {
+      input.value = defaultUrl;
+      setStatus('', '');
+    });
+
+    $('btnSave').addEventListener('click', async () => {
+      const r = await window.cloudplay.saveUrl(input.value);
+      if (r.ok) {
+        setStatus('ok', '已保存，正在连接 ' + r.url + ' …');
+      } else {
+        setStatus('bad', r.error || '保存失败');
+      }
+    });
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') $('btnSave').click();
+    });
+  </script>
+</body>
+</html>

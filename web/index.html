@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#070b16">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>FIREFLY · 玩家轻端</title>
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="icon" href="/static/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="/static/icon-180.png">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <!-- ================= 首页：游戏白名单 ================= -->
+  <div id="home" class="view">
+    <div class="bg-aurora" aria-hidden="true"></div>
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-text">
+          <h1>FIREFLY</h1>
+          <p>CLOUD PLAY</p>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <button class="btn ghost sm topbar-settings" id="btnHomeStream" title="调整传输画质与帧率">画质</button>
+        <div class="host-pill" id="hostPill"><span class="dot"></span><span id="hostPillText">正在连接主机…</span></div>
+      </div>
+    </header>
+
+    <main class="home-main">
+      <nav class="home-tabs" id="homeTabs" role="tablist" aria-label="功能切换">
+        <button class="home-tab active" id="tabBtnGames" role="tab" aria-selected="true" aria-controls="tabGames" data-tab="games">游戏</button>
+        <button class="home-tab" id="tabBtnDesktop" role="tab" aria-selected="false" aria-controls="tabDesktop" data-tab="desktop">远程控制</button>
+      </nav>
+
+      <section class="tab-panel" id="tabGames" role="tabpanel" aria-labelledby="tabBtnGames">
+        <div class="hero">
+          <div class="hero-copy">
+            <h2>远程运行<span class="grad">电脑游戏</span></h2>
+          </div>
+          <div class="active-banner" id="activeBanner" hidden>
+            <div class="active-info">
+              <span class="live-dot"></span>
+              <div>
+                <div class="active-label">主机正在运行</div>
+                <div class="active-name" id="activeName"></div>
+              </div>
+            </div>
+            <div class="active-actions">
+              <button class="btn primary sm" id="btnResume">进入游戏</button>
+              <button class="btn ghost sm" id="btnStopActive">结束</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="target-bar" id="launchTargetBar">
+          <span class="target-label">启动位置</span>
+          <div class="target-opts" id="launchTargetOpts" role="radiogroup" aria-label="游戏启动位置">
+            <button class="target-opt active" data-target="physical" type="button">物理桌面</button>
+            <button class="target-opt" data-target="virtual" type="button">虚拟桌面</button>
+          </div>
+          <span class="target-hint" id="launchTargetHint">游戏在物理显示器上启动</span>
+        </div>
+
+        <div class="section-title">
+          <span>主机白名单</span>
+          <span class="hint" id="gameCount"></span>
+        </div>
+        <div class="game-grid" id="gameGrid"></div>
+        <div class="empty-state" id="emptyState" hidden>
+          <div class="empty-icon">游</div>
+          <h3>白名单里还没有游戏</h3>
+          <p>请到主机上双击桌面的「云游戏服务端」启动器，在服务端网页控制台里添加本地游戏。</p>
+        </div>
+
+      </section>
+
+      <section class="tab-panel" id="tabDesktop" role="tabpanel" aria-labelledby="tabBtnDesktop" hidden>
+        <div class="desktop-panel">
+          <div class="desktop-copy">
+            <span class="desktop-kicker">REMOTE DESKTOP</span>
+            <h2>远程<span class="grad">控制</span></h2>
+            <div class="target-bar desktop-target-bar">
+              <span class="target-label">控制目标</span>
+              <div class="target-opts" id="desktopTargetOpts" role="radiogroup" aria-label="远程控制目标桌面">
+                <button class="target-opt active" data-target="physical" type="button">物理桌面</button>
+                <button class="target-opt" data-target="virtual" type="button">虚拟桌面</button>
+              </div>
+            </div>
+            <div class="desktop-actions">
+              <button class="btn primary" id="btnControlDesktop">连接主机桌面</button>
+              <span class="desktop-hint">连接后可直接操作所选桌面；点击左上角「返回」退出</span>
+            </div>
+          </div>
+          <div class="desktop-preview">
+            <img class="desktop-shot" src="/assets/desktop-preview.webp" alt="远程控制预览">
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span>FIREFLY · CLOUD PLAY</span>
+      <span class="dot-sep">·</span>
+      <span>仅 Tailscale 私网内设备可访问</span>
+    </footer>
+  </div>
+
+  <!-- ================= 串流页 ================= -->
+  <div id="player" class="view player-view" hidden>
+    <canvas id="remoteVideo" class="remote-video"></canvas>
+    <div id="touchLayer" class="touch-layer" tabindex="0"></div>
+    <div id="virtualCursor" class="virtual-cursor" hidden></div>
+
+    <!-- UAC 授权弹窗提示：主机弹出 UAC 时显示，手机端可直接点击画面中的「是」 -->
+    <div id="uacBanner" class="uac-banner" hidden>
+      <span class="uac-dot"></span>
+      <span id="uacBannerText">主机正在等待管理员授权（UAC），请点击画面中的「是」</span>
+    </div>
+
+    <div class="hud hud-left">
+      <button class="hud-btn back" id="btnBack" title="返回列表（游戏保持运行）">‹ 返回</button>
+    </div>
+    <div class="hud hud-right">
+      <button class="hud-btn" id="btnSound" title="手机播放主机声音（开/关）">声音 开</button>
+      <button class="hud-btn danger" id="btnEndGame" title="结束主机上的游戏">✕ 结束</button>
+      <button class="hud-btn" id="btnSettings" title="打开设置">设置</button>
+    </div>
+
+    <!-- 手机端专用：右侧呼出的虚拟键盘（电脑端不显示） -->
+    <button class="vk-toggle" id="btnVkToggle" title="呼出键盘" hidden>
+      <span class="vk-toggle-txt">键盘</span>
+    </button>
+    <aside class="virtual-keypad" id="virtualKeypad" aria-hidden="true">
+      <div class="vk-head">
+        <div class="vk-tabs" id="vkTabs" role="tablist">
+          <button class="vk-tab active" data-page="basic" role="tab">字母</button>
+          <button class="vk-tab" data-page="control" role="tab">电脑键</button>
+        </div>
+        <button class="vk-close" id="btnVkClose" title="收起键盘">✕</button>
+      </div>
+      <div class="vk-body" id="vkBody"></div>
+      <div class="vk-foot">Shift / Ctrl / Alt 点一次保持，再点取消 · 其余按键点一次发送</div>
+    </aside>
+
+    <!-- 游戏模式：屏幕摇杆（WASD）+ 常用游戏按键，右侧呼出键盘仍保留 -->
+    <div class="gamepad" id="gamepad" hidden>
+      <div class="gp-stick" id="gpStick" aria-label="移动摇杆 WASD">
+        <div class="gp-ring"></div>
+        <span class="gp-dir gp-w" data-dir="KeyW">W</span>
+        <span class="gp-dir gp-a" data-dir="KeyA">A</span>
+        <span class="gp-dir gp-s" data-dir="KeyS">S</span>
+        <span class="gp-dir gp-d" data-dir="KeyD">D</span>
+        <div class="gp-knob" id="gpKnob"></div>
+      </div>
+      <button class="gp-btn gp-alt" data-gp="AltLeft" type="button">alt</button>
+      <button class="gp-btn gp-space" data-gp="Space" type="button">空格</button>
+      <button class="gp-btn gp-mouse" data-gp="mouse" type="button">鼠标左键</button>
+      <button class="gp-btn gp-shift" data-gp="ShiftLeft" type="button">shift</button>
+      <button class="gp-btn gp-q" data-gp="KeyQ" type="button">Q</button>
+      <button class="gp-btn gp-e" data-gp="KeyE" type="button">E</button>
+      <!-- 右上角：数字键 1-4 + 鼠标滚轮上/下（位于「结束/设置」下方偏左，整体靠右） -->
+      <div class="gp-extra">
+        <div class="gp-num-row">
+          <button class="gp-btn gp-num" data-gp="Digit1" type="button">1</button>
+          <button class="gp-btn gp-num" data-gp="Digit2" type="button">2</button>
+          <button class="gp-btn gp-num" data-gp="Digit3" type="button">3</button>
+          <button class="gp-btn gp-num" data-gp="Digit4" type="button">4</button>
+        </div>
+        <div class="gp-wheel-col">
+          <button class="gp-btn gp-wheel" data-gp="wheelUp" type="button">滚轮上</button>
+          <button class="gp-btn gp-wheel" data-gp="wheelDown" type="button">滚轮下</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="lock-hint" id="lockHint" hidden>鼠标已锁定：移动鼠标转动视角，按 Esc 退出锁定</div>
+
+    <div class="overlay" id="overlay">
+      <div class="overlay-card">
+        <div class="spinner" id="overlaySpinner"></div>
+        <h3 id="overlayTitle">正在连接主机…</h3>
+        <p id="overlaySub">通过 Tailscale 建立低延迟串流</p>
+        <div class="overlay-actions">
+          <button class="btn primary" id="btnRetry" hidden>重新连接</button>
+          <button class="btn primary" id="btnSecure" hidden>使用 HTTPS 打开</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal" id="settingsModal" hidden>
+      <div class="modal-card settings-card">
+        <div class="modal-head">
+          <h3>设置</h3>
+          <button class="icon-btn" id="btnSettingsClose" title="关闭">✕</button>
+        </div>
+
+        <div class="settings-status">
+          <div class="hud-title"><span class="live-dot"></span><span id="hudGameName">游戏</span></div>
+          <div class="hud-stats" id="hudStats">正在建立串流…</div>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-label"><span>快捷操作</span><span class="setting-hint">远程控制常用功能</span></div>
+          <div class="settings-actions">
+            <button class="hud-btn" id="btnLockMouse" title="锁定鼠标（适合 3D 转动视角）">锁鼠标</button>
+            <button class="hud-btn" id="btnRightMode" title="下一次点击发送鼠标右键">右键</button>
+            <button class="hud-btn" id="btnKeyboard" title="发送文本到主机（中文、密码）">文本</button>
+            <button class="hud-btn" id="btnFullscreen" title="全屏">全屏</button>
+            <button class="hud-btn" id="btnSound2" title="手机播放主机声音（开/关）">声音 开</button>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-label"><span>按键模式</span><span class="setting-hint">选择远程键盘布局</span></div>
+          <div class="keymode-grid" id="keyModeOpts">
+            <button class="keymode-card active" data-mode="normal" type="button">
+              
+              <span class="keymode-name">常规模式</span>
+              <span class="keymode-desc">屏幕右侧可弹出的虚拟键盘</span>
+            </button>
+            <button class="keymode-card" data-mode="game" type="button">
+              
+              <span class="keymode-name">游戏模式</span>
+              <span class="keymode-desc">屏幕摇杆 + 按键；滑动屏幕转视角，轻点=鼠标左键</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-label"><span>文件传输</span><span class="setting-hint">手机与电脑互传文件</span></div>
+          <div class="settings-actions">
+            <button class="hud-btn" id="btnFileDownload" title="浏览电脑目录并下载文件到手机">下载电脑文件</button>
+            <button class="hud-btn" id="btnFileUpload" title="选择手机文件上传到电脑">上传手机文件</button>
+          </div>
+          <div class="file-upload-status" id="uploadStatus" hidden></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal" id="textModal" hidden>
+      <div class="modal-card">
+        <h3>向主机发送文本</h3>
+        <p class="modal-sub">中文、账号、密码都可以。文本会粘贴到主机当前焦点窗口——先轻点一下游戏里的输入框。</p>
+        <textarea id="textInput" rows="3" placeholder="输入要粘贴到电脑的文字…"></textarea>
+        <div class="modal-actions">
+          <button class="btn ghost" id="textCancel">取消</button>
+          <button class="btn primary" id="textSendEnter">粘贴并回车</button>
+          <button class="btn primary" id="textSend">粘贴</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" hidden></div>
+  </div>
+
+  <!-- ================= 访问口令弹窗 ================= -->
+  <div class="modal" id="keyModal" hidden>
+    <div class="modal-card small">
+      <h3>需要访问口令</h3>
+      <p class="modal-sub">主机端设置了访问口令，请输入后继续。</p>
+      <input id="keyInput" type="password" placeholder="访问口令" autocomplete="off">
+      <div class="modal-actions">
+        <button class="btn primary" id="keySubmit">进入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 控制电脑 · 安全验证 ================= -->
+  <div class="modal" id="desktopAuthModal" hidden>
+    <div class="modal-card small">
+      <h3>控制电脑 · 安全验证</h3>
+      <p class="modal-sub">控制电脑可以直接操作主机桌面，输入主机设置的令牌即可连接。验证通过后凭证 10 分钟内有效。</p>
+      <label class="auth-field-label" for="desktopToken">令牌</label>
+      <input id="desktopToken" type="text" placeholder="令牌" autocomplete="off" spellcheck="false">
+      <label class="auth-field-label" id="desktopPasswordLabel" for="desktopPassword" hidden>密码</label>
+      <input id="desktopPassword" type="password" placeholder="密码" autocomplete="off" hidden>
+      <div class="auth-error" id="desktopAuthError" hidden></div>
+      <div class="modal-actions">
+        <button class="btn ghost" id="desktopAuthCancel">取消</button>
+        <button class="btn primary" id="desktopAuthSubmit">验证并连接</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 传输画质与帧率 ================= -->
+  <div class="modal" id="streamModal" hidden>
+    <div class="modal-card stream-card">
+      <h3>传输画质与帧率</h3>
+      <p class="modal-sub">调整主机的画面分辨率、帧率与码率上限；应用后编码器会实时重配，正在串流的画面自动重连。</p>
+      <div class="setting-group">
+        <div class="setting-label"><span>画质</span><span class="setting-hint">分辨率 + 推荐码率</span></div>
+        <div class="opt-grid" id="qualityOpts"></div>
+      </div>
+      <div class="setting-group">
+        <div class="setting-label"><span>帧率</span><span class="setting-hint">画面每秒帧数</span></div>
+        <div class="opt-grid fps-grid" id="fpsOpts"></div>
+      </div>
+      <div class="setting-group">
+        <div class="setting-label"><span>码率上限</span><b id="streamBrLabel">6000 kbps</b></div>
+        <input type="range" id="streamBr" class="stream-range" min="1000" max="15000" step="500" value="6000">
+      </div>
+      <div class="stream-note" id="streamNote">当前：—</div>
+      <div class="modal-actions">
+        <button class="btn ghost" id="streamCancel">取消</button>
+        <button class="btn primary" id="streamApply">应用并重连</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 下载电脑文件（浏览主机目录） ================= -->
+  <div class="modal" id="fileModal" hidden>
+    <div class="modal-card file-card">
+      <div class="modal-head">
+        <h3>下载电脑文件</h3>
+        <button class="icon-btn" id="fileClose" title="关闭">✕</button>
+      </div>
+      <div class="file-pathbar">
+        <button class="hud-btn sm" id="fileUp" title="上一级">‹ 上一级</button>
+        <div class="file-path" id="filePath">此电脑</div>
+        <button class="hud-btn sm" id="fileRefresh" title="刷新目录">刷新</button>
+      </div>
+      <div class="file-list" id="fileList"></div>
+      <div class="file-foot">
+        <span class="file-selected" id="fileSelected">未选择文件</span>
+        <button class="btn primary sm" id="fileDownloadBtn" disabled>下载到手机</button>
+      </div>
+      <div class="file-tip">单击选中文件后点「下载到手机」，或双击（连续轻点两下）文件直接下载。文件会保存到手机默认下载目录（安卓为内部存储的 Download 文件夹）。</div>
+    </div>
+  </div>
+
+  <!-- 手机文件选择（隐藏） -->
+  <input type="file" id="phoneFileInput" multiple hidden>
+
+  <div class="toast" id="toastHome" hidden></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
