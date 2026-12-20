@@ -1,0 +1,631 @@
+# 萤火云游戏（FIREFLY Cloud Play）
+
+一个面向 Windows 主机的**低延迟云游戏 / 远程桌面**项目：主机采集屏幕或游戏窗口，用 H.264 编码后通过 WebSocket / WebTransport 推给浏览器、Android 或 Electron 客户端，同时把键鼠、触屏、手柄输入回传到主机。
+
+项目包含：
+
+- **游戏模式**：只允许启动白名单里的游戏，采集游戏窗口客户区，支持物理屏 / 虚拟屏。
+- **远程控制**：整屏采集主机桌面，直接操作鼠标键盘，不会启动或结束任何程序。
+- **玩家端**：浏览器直接打开，另有 Android WebView 壳和 Electron 桌面客户端。
+- **管理台**：白名单、画质、访问口令、桌面令牌、运行日志、二维码，仅本机可访问。
+- **附加能力**：系统声音转发、文件上传/下载、文本发送、虚拟键盘、手柄、UAC 远程协助。
+
+> 默认配置仅用于演示。部署后请立刻修改访问口令和桌面令牌，不要直接把 8765 端口暴露到公网。
+
+---
+
+## 目录
+
+- [功能一览](#功能一览)
+- [项目结构](#项目结构)
+- [环境要求](#环境要求)
+- [快速开始（本地部署）](#快速开始本地部署)
+- [游戏白名单设置](#游戏白名单设置)
+- [屏幕采集与画质](#屏幕采集与画质)
+- [配置文件说明](#配置文件说明)
+- [网络访问方式](#网络访问方式)
+- [管理台](#管理台)
+- [客户端](#客户端)
+- [开机自启](#开机自启)
+- [常见问题](#常见问题)
+- [安全注意事项](#安全注意事项)
+- [开发与构建](#开发与构建)
+- [许可证](#许可证)
+
+---
+
+## 功能一览
+
+| 功能 | 说明 |
+| --- | --- |
+| 游戏串流 | 采集游戏窗口客户区，H.264 编码，自适应码率，关键帧约 1.2 秒 |
+| 远程控制 | 采集整块物理/虚拟桌面，输入按桌面坐标映射，不调用游戏启动接口 |
+| 传输 | 优先 WebTransport（QUIC/UDP），失败自动回退 WebSocket |
+| 画质调节 | 玩家端/管理台可实时修改分辨率、帧率、码率、是否叠加主机光标 |
+| 白名单 | 只有 `host/data/games.json` 中启用且存在的游戏才能被玩家启动 |
+| 虚拟屏 | 配合 MttVDD，把游戏放到虚拟显示器，主屏仍可正常使用 |
+| 音频 | Electron loopback 采集系统声音，Opus 转发，主机本地可静音 |
+| 文件传输 | 玩家可浏览主机盘符、下载文件、上传文件到 `G:/download`（可在 `config.json` 用 `uploadDir` 修改） |
+| 输入 | 鼠标、键盘、手机虚拟键盘、文本粘贴、浏览器 Gamepad 手柄 |
+| UAC 协助 | 需要管理员权限的游戏弹 UAC 时，手机端也能看到并点击 |
+| 多端 | 浏览器、Android APK、Electron 桌面客户端 |
+| 网络 | 局域网、Tailscale、IPv6 直连 HTTPS（9443） |
+
+---
+
+## 项目结构
+
+```text
+.
+├─ host/                     Windows 主机服务端（Node.js）
+│  ├─ server.js              入口：HTTP / WebSocket / WebTransport / API
+│  ├─ lib/                   采集、窗口、显示器、输入、音频、UAC、虚拟 HID 等
+│  ├─ audiocap/              Electron 系统声音采集（loopbackWithMute）
+│  ├─ iconmirror/            Electron 虚拟屏桌面图标镜像
+│  ├─ config.json            运行配置
+│  ├─ data/                  运行时数据（games.json、日志、上传目录）
+│  ├─ bin/ffmpeg.exe         需要自行准备（未提交到仓库）
+│  └─ certs/                 HTTPS / WebTransport 证书（未提交到仓库）
+├─ web/                      玩家端静态页面 + 管理台
+│  ├─ index.html             玩家首页
+│  ├─ admin.html             本机管理台
+│  ├─ static/                app.js / admin.js / 样式 / 图标
+│  └─ assets/                封面与预览图
+├─ client/                   Electron 桌面播放器
+├─ android/                  Android WebView 壳（Java + 资源 + 打包脚本）
+└─ package.json              根依赖
+```
+
+服务端监听：
+
+| 端口 | 协议 | 用途 |
+| --- | --- | --- |
+| 8765 | TCP | HTTP、WebSocket、玩家/管理台 API |
+| 8766 | UDP | WebTransport（QUIC），可选 |
+| 9443 | TCP | 直连 HTTPS（自签证书），可选 |
+
+---
+
+## 环境要求
+
+**主机**
+
+- Windows 10 / 11 64 位。
+- Node.js **20 或更高**（推荐 22 LTS；WebTransport 依赖要求 Node ≥ 20）。
+- FFmpeg（需要 `gdigrab`、`libx264`；推荐 static 单文件版）。
+- 管理员权限运行服务端（输入注入、切换主屏、UAC 协助需要）。
+- 可选：Tailscale（远程访问 / HTTPS 证书）。
+- 可选：MttVDD 虚拟显示器驱动（虚拟屏功能）。
+- 可选：OpenUUYC 兼容虚拟 HID 驱动（更接近真实设备的键鼠输入；不装则回退 `SendInput`）。
+
+**玩家端**
+
+- 任意现代浏览器（Chrome / Edge / Safari 较新版本）。
+- 或 Android 7.0+（WebView）。
+- 或 Windows（Electron 客户端）。
+
+---
+
+## 快速开始（本地部署）
+
+### 1. 克隆并安装依赖
+
+```powershell
+git clone https://github.com/firefly575/remotedesktop.git
+cd remotedesktop
+
+# 服务端依赖
+npm install
+
+# Electron 依赖：audiocap / iconmirror 也会复用这里的 electron.exe
+cd client
+npm install
+cd ..
+```
+
+> `host/audiocap` 和 `host/iconmirror` 没有独立依赖，它们直接使用 `client/node_modules/electron/dist/electron.exe`。所以 **`client` 的 `npm install` 不能省**，否则没有声音、虚拟屏图标镜像也不会启动。
+
+### 2. 准备 FFmpeg
+
+仓库不包含 `ffmpeg.exe`（体积大）。下载 Windows static 版本，把 `ffmpeg.exe` 放到：
+
+```text
+host\bin\ffmpeg.exe
+```
+
+要求：支持 `gdigrab`、`libx264`。常见的 gyan.dev 或 BtbN 的 `ffmpeg-release-essentials` / `ffmpeg-master-latest-win64-gpl` 都可以。
+
+### 3. 准备证书（可选）
+
+不配置证书也能用：HTTP + WebSocket 正常工作，WebTransport 和 9443 HTTPS 会自动跳过。
+
+要启用：
+
+- **Tailscale HTTPS / WebTransport**：把 `tailscale cert <你的设备名>.<tailnet>.ts.net` 生成的证书放到
+  `host\certs\ts.crt` 和 `host\certs\ts.key`（或在 `config.json` 的 `wt.cert` / `wt.key` 指定路径）。
+- **局域网 / IPv6 直连 HTTPS（9443）**：首次启动时若 `host\certs\direct.crt` / `direct.key` 不存在，服务端会尝试调用 `openssl` 自动生成自签证书；也可以自己生成后放进去。
+
+### 4. 启动服务端
+
+**以管理员身份**打开 PowerShell：
+
+```powershell
+node host\server.js
+```
+
+启动成功后会打印玩家地址、管理台地址、Tailscale / 局域网 IP 和白名单路径。
+
+- 玩家端：`http://127.0.0.1:8765/`
+- 管理台：`http://127.0.0.1:8765/admin.html`（仅本机可访问）
+
+### 5. 首次配置
+
+1. 打开管理台，设置**访问口令**（强烈建议）。
+2. 设置**控制电脑令牌**（密码可以留空，留空时玩家只需令牌）。
+3. 在「游戏白名单」里添加游戏，或直接编辑 `host\data\games.json`。
+4. 调整串流画质（分辨率 / 帧率 / 码率）。
+5. 用手机或另一台电脑访问玩家端地址测试。
+
+### 6. 放行防火墙（局域网/公网访问时需要）
+
+管理员 PowerShell：
+
+```powershell
+New-NetFirewallRule -DisplayName "FIREFLY TCP 8765" -Direction Inbound -Protocol TCP -LocalPort 8765 -Action Allow
+New-NetFirewallRule -DisplayName "FIREFLY UDP 8766" -Direction Inbound -Protocol UDP -LocalPort 8766 -Action Allow
+New-NetFirewallRule -DisplayName "FIREFLY TCP 9443" -Direction Inbound -Protocol TCP -LocalPort 9443 -Action Allow
+```
+
+> 更推荐通过 Tailscale 访问，而不是把端口直接映射到公网。
+
+---
+
+## 游戏白名单设置
+
+白名单文件：**`host/data/games.json`**。管理台保存的也是这个文件。
+
+只有同时满足以下条件的游戏才会出现在玩家首页：
+
+1. `enabled` 为 `true`；
+2. `exe` 指向的文件真实存在；
+3. 玩家请求的 `id` 在白名单中。
+
+### 用管理台添加
+
+打开 `http://127.0.0.1:8765/admin.html`：
+
+- **「+ 添加游戏」**：手动填写名称、程序路径、启动参数、工作目录、描述、封面。
+- **「扫描文件夹添加」**：输入一个目录（例如 `D:\Games`），最多向下扫描 3 层，勾选要加入的 `.exe`。
+- **「保存白名单」**：写入 `host/data/games.json`，立即生效。
+
+程序路径必须是**绝对路径**，例如：
+
+```text
+D:\Games\MyGame\MyGame.exe
+```
+
+### 直接编辑 games.json
+
+适合配置管理台表单没有暴露的高级字段（`tokens`、`preExe`、`prePorts`、`preWaitMs`）。
+
+```json
+{
+  "games": [
+    {
+      "id": "my-game",
+      "name": "我的游戏",
+      "exe": "D:\\Games\\MyGame\\MyGame.exe",
+      "args": "-windowed -novid",
+      "cwd": "D:\\Games\\MyGame",
+      "desc": "示例游戏",
+      "cover": "🎮",
+      "tokens": "MyGame MyGame-Win64-Shipping",
+      "preExe": "",
+      "prePorts": [],
+      "preWaitMs": 0,
+      "enabled": true
+    }
+  ]
+}
+```
+
+> JSON 里 Windows 路径的反斜杠必须写成 `\\`。改完后重启服务端，或在管理台重新保存一次白名单。
+
+### 字段说明
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `id` | 是 | 唯一标识，只能包含字母、数字、`_`、`-`，最长 40；重复会自动重新生成 |
+| `name` | 是 | 玩家端显示名称，最长 80 |
+| `exe` | 是 | **绝对路径**。支持 `.exe`、`.bat`、`.cmd`、`.url`（Steam 快捷方式） |
+| `args` | 否 | 启动参数，支持带空格的参数用双引号/单引号包起来 |
+| `cwd` | 否 | 工作目录；留空则使用 `exe` 所在目录 |
+| `desc` | 否 | 描述文字，最长 300 |
+| `cover` | 否 | 封面：emoji（如 `🎮`）或图片路径（如 `/assets/my-game.webp`） |
+| `tokens` | 否 | 额外的窗口/进程匹配关键词，空格或逗号分隔。用于「启动器拉起游戏本体」的情况 |
+| `preExe` | 否 | 前置启动脚本/程序（如私服启动器），必须是绝对路径 |
+| `prePorts` | 否 | 前置服务需要监听的端口数组，例如 `[27015, 27016]` |
+| `preWaitMs` | 否 | 等待前置服务就绪的最长时间，0–180000 毫秒 |
+| `enabled` | 否 | 默认 `true`；设为 `false` 后玩家看不到 |
+
+### 路径与启动规则
+
+- `exe` 必须是绝对路径，服务端会校验；相对路径会被拒绝。
+- `.bat` / `.cmd` 会在新的控制台窗口中运行，适合带 `pause` 的私服启动脚本。
+- `.url` 会交给 Windows Shell 处理，适合 Steam 游戏快捷方式；启动较慢，服务端会给更长的窗口出现宽限期。
+- 如果 `exe` 是启动器（名字包含 `launcher` / `启动器`），服务端会把它当作启动器处理，等待游戏本体窗口出现。
+- 启动器拉起本体、但本体进程不在启动器子进程树里时，用 `tokens` 指定本体窗口标题或 exe 名。例如：
+
+```json
+"tokens": "SilverPalace SilverPalaceClient-Win64-Shipping"
+```
+
+- `preExe` + `prePorts` 用于私服：如果 `prePorts` 中最后一个端口已经在监听，就跳过 `preExe`；否则先启动 `preExe`，等所有端口就绪后再启动游戏本体。
+
+### 游戏模式采集的是哪块屏幕
+
+- **物理桌面（`target=physical`）**：游戏在物理显示器上启动，采集**游戏窗口客户区**（不含标题栏和边框）。
+- **虚拟桌面（`target=virtual`）**：需要主机已安装 MttVDD 虚拟显示器。服务端先把虚拟屏设为主屏，让游戏在虚拟屏启动；窗口出现后把主屏还给物理屏，游戏继续留在虚拟屏。采集的是虚拟屏上的游戏窗口区域。
+- 游戏窗口被移动/缩放时，服务端会重新获取客户区矩形。
+- 采集是「按屏幕坐标抓取」：请让游戏窗口保持可见、不要最小化；服务端会尝试把游戏窗口置前。
+- 玩家端首页可以选「物理桌面 / 虚拟桌面」；管理台不强制，最终以玩家选择为准。
+
+### 启动器和本体的推荐做法
+
+优先直接把 `exe` 指向**游戏本体**，而不是启动器：
+
+```json
+"exe": "D:\\Games\\MyGame\\Binaries\\Win64\\MyGame-Win64-Shipping.exe"
+```
+
+这样窗口匹配最稳定。只有必须经过启动器（登录、更新、反作弊）时，才使用启动器 + `tokens`。
+
+---
+
+## 屏幕采集与画质
+
+### 采集引擎
+
+`host/config.json` 的 `stream.captureEngine`：
+
+| 值 | 行为 |
+| --- | --- |
+| `auto`（默认） | 优先 `gdigrab`；`ddagrab` 只在显式指定时使用。兼容性最好 |
+| `gdigrab` | 强制 CPU GDI 抓屏，稳定、兼容性好，CPU 占用略高 |
+| `ddagrab` | DXGI Desktop Duplication（GPU），部分机器 GPU→CPU 回读很慢；失败会自动回退 `gdigrab` |
+
+大多数机器建议保持 `auto`。如果你的机器 `ddagrab` 回读正常、想降低 CPU 占用，可以改成 `ddagrab`。
+
+### 输出分辨率 / 帧率 / 码率
+
+在管理台「串流画质」或玩家端设置里修改：
+
+- 分辨率：`960×540` / `1280×720` / `1600×900` / `1920×1080`
+- 帧率：`24` / `30` / `45` / `60`
+- 码率上限：`1000–15000 kbps`
+- 主机光标：建议关闭。玩家端会显示本地指针，叠加主机指针容易出现双指针/闪烁。
+
+玩家端修改会写回 `host/config.json` 并实时生效；高延迟链路下服务端会自动降低码率。
+
+### 采集区域总结
+
+| 模式 | 采集区域 |
+| --- | --- |
+| 游戏 · 物理桌面 | 游戏窗口客户区（屏幕坐标） |
+| 游戏 · 虚拟桌面 | 虚拟屏上的游戏窗口客户区 |
+| 远程控制 · 物理桌面 | 物理桌面整屏 |
+| 远程控制 · 虚拟桌面 | 虚拟桌面整屏 |
+
+> `stream.width/height` 是**编码输出**尺寸，不是采集尺寸。采集按窗口/屏幕原始大小抓取，再由 FFmpeg 缩放到输出尺寸。
+
+---
+
+## 配置文件说明
+
+`host/config.json`（首次启动不存在时会用默认值生成）：
+
+```json
+{
+  "port": 8765,
+  "bind": "::",
+  "accessKey": "",
+  "stream": {
+    "width": 1280,
+    "height": 720,
+    "fps": 30,
+    "bitrate": 6000,
+    "cursor": false,
+    "captureEngine": "auto"
+  },
+  "desktopAuth": {
+    "enabled": true,
+    "token": "请改成只有你知道的令牌",
+    "password": ""
+  },
+  "wt": {
+    "enabled": true,
+    "port": 8766,
+    "cert": "",
+    "key": ""
+  },
+  "input": {
+    "coalesce": true,
+    "datagram": true,
+    "rectCacheMs": 1000
+  },
+  "audio": {
+    "enabled": true,
+    "bitrate": 64000,
+    "muteLocal": true,
+    "gameOnly": true,
+    "wsPort": 0
+  }
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `port` | HTTP/WS 端口，默认 8765 |
+| `bind` | 监听地址，默认 `::`（同时支持 IPv4/IPv6）；只想 IPv4 可改 `0.0.0.0` |
+| `accessKey` | 玩家访问口令；**留空 = 不校验**，任何能访问端口的人都能进入 |
+| `stream.width/height` | 输出分辨率 |
+| `stream.fps` | 输出帧率 |
+| `stream.bitrate` | 码率上限（kbps） |
+| `stream.cursor` | 是否把主机鼠标画进画面；建议 `false` |
+| `stream.captureEngine` | `auto` / `gdigrab` / `ddagrab` |
+| `desktopAuth.enabled` | 是否启用「控制电脑」独立验证 |
+| `desktopAuth.token` | 控制电脑令牌 |
+| `desktopAuth.password` | 控制电脑密码；**留空则只校验令牌**，玩家端不显示密码框 |
+| `wt.enabled` | 是否启用 WebTransport；无证书/失败会自动回退 WebSocket |
+| `wt.port` | WebTransport UDP 端口，默认 8766 |
+| `wt.cert` / `wt.key` | 证书路径；留空使用 `host/certs/ts.crt` / `ts.key` |
+| `input.coalesce` | 鼠标移动按渲染帧合并，只发最新位置 |
+| `input.datagram` | WebTransport 下鼠标移动走不可靠数据报 |
+| `input.rectCacheMs` | 显示器矩形缓存时间（毫秒） |
+| `audio.enabled` | 是否转发主机声音 |
+| `audio.bitrate` | Opus 码率（bps） |
+| `audio.muteLocal` | `true` = 采集时静音主机输出（loopbackWithMute） |
+| `audio.gameOnly` | 游戏模式下只转发游戏进程的声音 |
+| `audio.wsPort` | 本机音频采集 WebSocket 端口；0 = 随机 |
+| `uac.remote` | 可选，`false` 关闭自动把 UAC 弹窗切到普通桌面 |
+| `httpsPort` | 可选，直连 HTTPS 端口，默认 9443 |
+| `uploadDir` | 可选，玩家上传文件的保存目录，默认 `G:/download` |
+
+---
+
+## 网络访问方式
+
+### 局域网
+
+玩家和主机在同一局域网时，直接访问：
+
+```text
+http://<主机局域网IP>:8765/
+```
+
+例如 `http://192.168.1.10:8765/`。
+
+### Tailscale（推荐远程使用）
+
+主机和玩家设备都加入同一个 Tailscale 网络后：
+
+```powershell
+tailscale up
+tailscale serve --bg 8765
+```
+
+服务端会自动检测 `tailscale serve` 配置，在管理台生成 HTTPS 地址和二维码。也可以直接访问：
+
+```text
+http://<主机Tailscale IP>:8765/
+```
+
+如果要启用 WebTransport，需要 Tailscale 证书：
+
+```powershell
+tailscale cert <设备名>.<tailnet>.ts.net
+# 把生成的 .crt / .key 放到 host/certs/ts.crt 和 host/certs/ts.key
+```
+
+### IPv6 / 直连 HTTPS
+
+服务端会在 `9443` 启动一个自签 HTTPS 服务（需要 `host/certs/direct.crt|key`，首次启动可用 openssl 自动生成）。适合主机和玩家都有公网 IPv6 的场景：
+
+```text
+https://[<主机IPv6>]:9443/
+```
+
+自签证书需要玩家端手动信任；更推荐 Tailscale，避免证书和防火墙问题。
+
+### WebTransport
+
+- 需要 `host/certs/ts.crt|key`，且证书 DNS 名与访问域名一致。
+- 需要放行 UDP 8766。
+- 启动失败、证书缺失或客户端不支持时，前端会自动回退 WebSocket，不影响使用。
+
+---
+
+## 管理台
+
+地址：`http://127.0.0.1:8765/admin.html`（也支持 `/admin`）。
+
+**只能在本机 `127.0.0.1` 打开**，远程访问会被拒绝。
+
+管理台可以：
+
+- 查看服务运行时长、当前游戏、在线玩家、当前模式、采集源、编码帧率；
+- 添加 / 编辑 / 删除 / 启用游戏白名单，扫描文件夹批量添加；
+- 调整分辨率、帧率、码率、主机光标；
+- 设置玩家访问口令；
+- 设置「控制电脑」开关、令牌、可选密码；
+- 查看运行日志；
+- 生成玩家入口二维码；
+- 诊断开关：虚拟 HID 启停（`/api/admin/vhid`）。
+
+---
+
+## 客户端
+
+### 浏览器
+
+直接用手机/电脑浏览器打开玩家地址即可，无需安装。
+
+### Android APK
+
+源码在 `android/`，构建脚本是 `android/build_apk.sh`（不依赖 Gradle，直接用 Android SDK build-tools 打包）。
+
+需要：
+
+- Android SDK（build-tools 36.0.0、platform android-35）
+- JDK 17+（脚本默认写了一个 JDK 25 路径，请按实际修改）
+- 修改脚本顶部的 `SDK`、`BT`、`PLATFORM`、`JDK` 变量
+
+```bash
+bash android/build_apk.sh            # 只生成 dist/FIREFLY.apk
+bash android/build_apk.sh --install  # 构建并通过 adb 安装
+```
+
+> `android/firefly.keystore` 未提交到仓库；首次构建时脚本会自动生成。建议修改脚本里的默认签名密码。
+
+### Electron 桌面客户端
+
+```powershell
+cd client
+npm install
+npm start          # 开发运行
+npm run dist       # 打包 portable exe 到 client/dist
+```
+
+客户端启动后填写主机地址（局域网 IP / Tailscale IP / 域名）即可。
+
+---
+
+## 开机自启
+
+仓库提供 `host/install_autostart.ps1`，会注册计划任务 `FIREFLY-CloudPlay-Server`：
+
+- 当前用户登录后 5 秒启动；
+- 以最高权限运行，不弹 UAC；
+- 隐藏窗口运行 `host/autostart_server.vbs`；
+- 日志写入 `host/logs/server.log`；
+- 异常退出后最多重试 3 次。
+
+使用前请把脚本里的：
+
+```powershell
+$hostDir = 'G:\lock\cloudplay\host'
+```
+
+改成你的实际 `host` 目录，然后**以管理员身份**运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File host\install_autostart.ps1
+```
+
+卸载：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File host\uninstall_autostart.ps1
+```
+
+---
+
+## 常见问题
+
+### 启动游戏后黑屏 / 一直“正在启动游戏”
+
+- 检查 `exe` 是否是绝对路径、文件是否存在。
+- 如果 `exe` 是启动器，游戏本体是另一个进程：把 `exe` 直接指向本体，或用 `tokens` 指定本体窗口关键词。
+- 服务端是否以管理员身份运行？部分游戏/启动器需要。
+- 游戏窗口是否最小化？采集按屏幕坐标抓取，最小化会黑屏。
+- 虚拟屏模式是否安装了 MttVDD？未安装时 `target=virtual` 会报错。
+
+### 鼠标/键盘没反应
+
+- 服务端需要管理员权限才能注入输入。
+- 如果安装了 OpenUUYC 虚拟 HID 驱动，确认设备 `\\.\OpenUUYCInput` 正常；也可以创建 `host/data/vhid.disabled` 文件强制回退 `SendInput` 对比。
+- 远程控制模式需要先通过令牌验证；游戏模式不需要桌面令牌。
+
+### 没有声音
+
+- 确认执行过 `cd client && npm install`（`audiocap` 依赖这里的 `electron.exe`）。
+- 检查 `host/config.json` 的 `audio.enabled` 是否为 `true`。
+- 查看 `host/data/audiocap.log`。
+- `audio.muteLocal=true` 时主机本地会静音，这是正常行为。
+
+### WebTransport 不生效
+
+- 没有 `host/certs/ts.crt|key` 时会自动回退 WebSocket，这是正常的。
+- 检查 UDP 8766 是否放行。
+- 证书 DNS 名必须和访问域名一致。
+- 客户端不支持 WebTransport 时也会回退。
+
+### 端口被占用
+
+```powershell
+netstat -ano | findstr :8765
+```
+
+结束占用进程，或修改 `config.json` 的 `port`。
+
+### 虚拟屏未检测到
+
+- 安装 MttVDD（或其他名称包含 `MttVDD` / `Virtual Display` 的虚拟显示器驱动）。
+- 在 Windows 显示设置里确认虚拟显示器处于“扩展”状态。
+- 服务端通过显示器名称/适配器名识别虚拟屏，名称不匹配时可能识别不到。
+
+### 首页能打开，但进入串流很慢
+
+- 优先确认连接路径：Tailscale 直连 > DERP 中继。
+- 在主机上执行 `tailscale ping <玩家设备>`，看是 `via [IPv6]` 还是 `via DERP`。
+- 降低分辨率/帧率/码率，或让主机走有线网络。
+- 高 RTT 时服务端会自动降码率，但物理链路延迟无法消除。
+
+---
+
+## 安全注意事项
+
+1. **务必设置 `accessKey`**。留空时，任何能访问 8765 端口的人都可以：
+   - 查看游戏白名单；
+   - 浏览主机所有盘符、下载任意文件（`/api/fs/*`）；
+   - 上传文件到 `uploadDir`（默认 `G:/download`）。
+2. **管理台只在本机开放**（`127.0.0.1`），不要把管理台反代到公网。
+3. **控制电脑令牌独立于访问口令**。密码留空时只校验令牌；建议设置一个不易猜的令牌。
+4. **不要直接把 8765 映射到公网**。优先使用 Tailscale、IPv6 防火墙白名单或反向代理 + 认证。
+5. **不要提交以下内容到 Git**：
+   - `host/certs/`（证书私钥）
+   - `android/*.keystore`（签名私钥）
+   - `host/data/`（日志、上传文件、游戏列表）
+   - `host/bin/ffmpeg.exe`、`host/drivers/`（大二进制/第三方驱动）
+   - 任何包含真实密码、令牌、公网 IP 的交接文档
+6. 仓库的 `.gitignore` 已经排除了上述内容；新增敏感文件时请先确认不会被 `git add`。
+
+---
+
+## 开发与构建
+
+### 服务端
+
+```powershell
+node host\server.js
+# 指定端口
+node host\server.js --port 9000
+```
+
+### 玩家端
+
+`web/` 是纯静态页面，修改后刷新即可；`app.js` / `admin.js` 没有构建步骤。
+
+### Android
+
+见 [Android APK](#android-apk)。
+
+### Electron
+
+见 [Electron 桌面客户端](#electron-桌面客户端)。
+
+---
+
+## 许可证
+
+仓库根目录的 `LICENSE` 为 **GNU Affero General Public License v3.0（AGPL-3.0）**。使用、修改和分发请遵守该许可证。
