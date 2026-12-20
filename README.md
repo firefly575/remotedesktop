@@ -1,4 +1,6 @@
-#远程桌面和远程电脑游戏软件
+#remote-desktop
+
+##远程桌面和远程游戏软件
 
 一个面向 Windows 主机的**低延迟云游戏 / 远程桌面**项目：主机采集屏幕或游戏窗口，用 H.264 编码后通过 WebSocket / WebTransport 推给浏览器、Android 或 Electron 客户端，同时把键鼠、触屏、手柄输入回传到主机。
 
