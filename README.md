@@ -16,8 +16,28 @@
 
 ---
 
+## 客户端下载（预构建）
+
+不想自己打包的话，可以直接从 GitHub Release 下载现成的客户端：
+
+| 平台 | 文件 | 大小 | 说明 |
+| --- | --- | --- | --- |
+| Android | [`FIREFLY.apk`](https://github.com/firefly575/remotedesktop/releases/download/v1.0.0/FIREFLY.apk) | 约 0.4 MB | Android WebView 客户端（最低 Android 7.0），安装后填写主机地址 |
+| Windows | [`FIREFLY-PC-Player-1.0.0.exe`](https://github.com/firefly575/remotedesktop/releases/download/v1.0.0/FIREFLY-PC-Player-1.0.0.exe) | 约 74 MB | Electron 桌面播放器（萤火云游戏·玩家端），便携版免安装 |
+
+- 发布页：[Releases · v1.0.0](https://github.com/firefly575/remotedesktop/releases/tag/v1.0.0)
+- 校验值（SHA-256）：
+  - `FIREFLY.apk`：`82A0AC1796833CC21E86E71AF8F8725F7C1F3C3E80B5F4C2CC4CAF13ED358DFA`
+  - `FIREFLY-PC-Player-1.0.0.exe`：`E169311E1700DF0ABA56DBDB6C110C78D6006BCEDE105795F51B8F09D01A0767`
+- 安装包未做商业代码签名，Windows SmartScreen / Android 可能提示「未知来源」，请确认来源为官方 Release 后再继续。
+
+> 两个安装包只负责连接主机；主机端（`host/`）仍需按下面的步骤部署。源码与构建脚本在仓库中，更新后可以自行重新打包。
+
+---
+
 ## 目录
 
+- [客户端下载（预构建）](#客户端下载预构建)
 - [功能一览](#功能一览)
 - [项目结构](#项目结构)
 - [环境要求](#环境要求)
@@ -474,7 +494,8 @@ https://[<主机IPv6>]:9443/
 
 ### Android APK
 
-源码在 `android/`，构建脚本是 `android/build_apk.sh`（不依赖 Gradle，直接用 Android SDK build-tools 打包）。
+- **直接下载**：[`FIREFLY.apk` v1.0.0](https://github.com/firefly575/remotedesktop/releases/download/v1.0.0/FIREFLY.apk)（见[客户端下载](#客户端下载预构建)）。
+- **自行构建**：源码在 `android/`，构建脚本是 `android/build_apk.sh`（不依赖 Gradle，直接用 Android SDK build-tools 打包）。
 
 需要：
 
@@ -487,9 +508,12 @@ bash android/build_apk.sh            # 只生成 dist/FIREFLY.apk
 bash android/build_apk.sh --install  # 构建并通过 adb 安装
 ```
 
-> `android/firefly.keystore` 未提交到仓库；首次构建时脚本会自动生成。建议修改脚本里的默认签名密码。
+> `android/firefly.keystore` 未提交到仓库（已列入 `.gitignore`）；首次构建时脚本会自动生成。建议修改脚本里的默认签名密码。
 
 ### Electron 桌面客户端
+
+- **直接下载**：[`FIREFLY-PC-Player-1.0.0.exe` v1.0.0](https://github.com/firefly575/remotedesktop/releases/download/v1.0.0/FIREFLY-PC-Player-1.0.0.exe)（见[客户端下载](#客户端下载预构建)）。
+- **自行构建**：
 
 ```powershell
 cd client
