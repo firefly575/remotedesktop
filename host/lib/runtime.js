@@ -739,7 +739,8 @@ class GameRuntime {
         win.mouseWheel(delta);
       }
     } else if (t === 'text') {
-      const text = String(msg.s || '').slice(0, 4000);
+      // 不限制远程发送文本长度（由用户自行控制，避免粘长文被截断）
+      const text = String(msg.s || '');
       if (text) win.typeUnicode(text);
     }
   }

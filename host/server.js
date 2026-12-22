@@ -1306,7 +1306,8 @@ async function handleRequest(req, res) {
 // ---------------------------------------------------------------- WebRTC 替代：WebSocket 推流
 
 function setupWebSocket(server) {
-  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 4 * 1024 * 1024 });
+  // 远程文本不限长度：放宽单帧上限（64MB，仅保留防止恶意无限内存的兜底）
+  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 64 * 1024 * 1024 });
   server.on('upgrade', (req, socket, head) => {
     let url;
     try {

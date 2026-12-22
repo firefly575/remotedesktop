@@ -219,7 +219,7 @@ class WtPeer extends EventEmitter {
             if (this._closed) return;
             this.emit('message', Buffer.from(line, 'utf8'), false);
           }
-          if (buf.length > 1024 * 1024) buf = ''; // 异常客户端保护
+          if (buf.length > 64 * 1024 * 1024) buf = ''; // 异常客户端保护（放宽以允许长文本）
         }
       } catch (_) { /* 关闭时读会抛错，忽略 */ }
       // 客户端控制流结束（断开/退出）→ 立即结束本连接，保证 close 事件一定触发
