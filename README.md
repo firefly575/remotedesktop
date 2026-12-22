@@ -27,8 +27,8 @@
 
 - 发布页：[Releases · v1.0.0](https://github.com/firefly575/remotedesktop/releases/tag/v1.0.0)
 - 校验值（SHA-256）：
-  - `FIREFLY.apk`：`82A0AC1796833CC21E86E71AF8F8725F7C1F3C3E80B5F4C2CC4CAF13ED358DFA`
-  - `FIREFLY-PC-Player-1.0.0.exe`：`E169311E1700DF0ABA56DBDB6C110C78D6006BCEDE105795F51B8F09D01A0767`
+  - `FIREFLY.apk`：`2BE953AC435779874862931B823F957D41875FEB88294E8A3DA4F940460C51B3`
+  - `FIREFLY-PC-Player-1.0.0.exe`：`3B5F48F2212E170EC2246FA1EA27BB8E11D29341AF18138E4DBE524B7CCC971C`
 - 安装包未做商业代码签名，Windows SmartScreen / Android 可能提示「未知来源」，请确认来源为官方 Release 后再继续。
 
 > 两个安装包只负责连接主机；主机端（`host/`）仍需按下面的步骤部署。源码与构建脚本在仓库中，更新后可以自行重新打包。
