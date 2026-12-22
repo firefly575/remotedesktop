@@ -1911,6 +1911,40 @@ function main() {
       }
     } catch (_) { /* ignore */ }
   }, RUNNING_SCAN_MS).unref();
+  // 空闲时鼠标归位守护：游戏模式 / 远程控制都没启动、且鼠标停在虚拟屏超过 3 秒没动，
+  // 说明是主屏切换（启动游戏时切到虚拟屏再还原）把光标带到了虚拟屏，用户找不到鼠标。
+  // 此时把它移回物理屏中央；用户正在虚拟屏上主动操作时（光标在动）不会打扰。
+  const cursorGuard = { last: null, since: 0 };
+  setInterval(() => {
+    try {
+      // 有玩家在连 或 有游戏在运行 → 不干预
+      if ((conn.ws && conn.ws.readyState === 1) || (runtime && runtime.active)) {
+        cursorGuard.last = null;
+        return;
+      }
+      const v = displays.virtualMonitor();
+      if (!v) return;
+      const cur = win.cursorPos();
+      if (!cur) return;
+      const key = cur[0] + ',' + cur[1];
+      if (key !== cursorGuard.last) {
+        cursorGuard.last = key;
+        cursorGuard.since = Date.now();
+        return;
+      }
+      const onVirtual = cur[0] >= v.left && cur[0] < v.left + v.width
+        && cur[1] >= v.top && cur[1] < v.top + v.height;
+      if (!onVirtual || Date.now() - cursorGuard.since < 3000) return;
+      const p = displays.physicalMonitor();
+      if (!p) return;
+      const rect = monitorRectOf(p);
+      // 用 SendInput 绝对定位（与远程控制同一条已验证有效的路径），目标=物理屏矩形中心
+      win.mouseMoveToRect(rect, 0.5, 0.5);
+      log.info(`cursor idle on virtual display -> moved back to physical center ${Math.round(rect.left + rect.width / 2)},${Math.round(rect.top + rect.height / 2)}`);
+      cursorGuard.last = null;
+    } catch (_) { /* ignore */ }
+  }, 1000).unref();
+
   // 虚拟 HID 输入设备：可用时在启动时打开一次（之后按需自动重连）
   try { vhid.open(); } catch (_) { /* ignore */ }
 
