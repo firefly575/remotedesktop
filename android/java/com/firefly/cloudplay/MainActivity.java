@@ -34,8 +34,8 @@ import android.widget.Toast;
  * 加载主机端玩家轻端页面；支持视频解码（WebCodecs）、触控键鼠、文件上传（选择器）与文件下载（系统下载管理器）。
  */
 public class MainActivity extends Activity {
-    // 默认走 Tailscale Serve 的受信任 HTTPS 域名（手机浏览器/WebView 只有 HTTPS 安全上下文才启用 WebCodecs）
-    private static final String DEFAULT_URL = "https://YOUR_HOST.ts.net/";
+    // 默认占位地址：首次使用请在 App 内填写自己的主机地址（HTTPS 安全上下文才启用 WebCodecs）
+    private static final String DEFAULT_URL = "https://127.0.0.1:9443/";
     private static final int REQ_FILE = 1001;
     private static final int BG_COLOR = 0xFF070B16;
 

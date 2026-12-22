@@ -2,7 +2,7 @@
 /**
  * 萤火云游戏 · 玩家端（Windows 桌面壳）
  *
- * 原理：窗口加载服务端地址（默认 http://HOST_TAILSCALE_IP:8765/）。
+ * 原理：窗口加载服务端地址（默认地址见下，可在连接设置页修改）。
  * 前端页面由服务端下发，本壳只负责：
  *   1. 记住用户配置的服务端地址（可改）
  *   2. 提供一个极简的「连接设置」页，地址不可达时让用户修改
@@ -13,7 +13,8 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 
-const DEFAULT_URL = 'http://HOST_TAILSCALE_IP:8765/';
+// 占位地址：首次运行必须填自己的主机地址（连接设置页会引导）
+const DEFAULT_URL = 'http://127.0.0.1:8765/';
 
 const CONFIG_DIR = path.join(app.getPath('userData'));
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');

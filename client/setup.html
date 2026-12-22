@@ -136,9 +136,9 @@
     <div class="hint" id="hint"></div>
 
     <label for="url">服务端地址</label>
-    <input type="text" id="url" placeholder="http://HOST_TAILSCALE_IP:8765/" spellcheck="false">
+    <input type="text" id="url" placeholder="http://<主机TailscaleIP>:8765/" spellcheck="false">
     <div class="tip">
-      填主机（服务端）的 Tailscale 地址。默认 <b>http://HOST_TAILSCALE_IP:8765/</b>。<br>
+      填主机（服务端）的地址，例如 <b>http://100.x.y.z:8765/</b>。<br>
       需先在本机安装并登录 Tailscale、加入与主机同一个网络，才能连通。
     </div>
 
@@ -153,7 +153,7 @@
     const $ = (id) => document.getElementById(id);
     const input = $('url');
     const status = $('status');
-    let defaultUrl = 'http://HOST_TAILSCALE_IP:8765/';
+    let defaultUrl = 'http://127.0.0.1:8765/';
 
     // 读取当前配置 + 可能的错误提示
     (async () => {

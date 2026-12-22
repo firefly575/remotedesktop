@@ -184,7 +184,8 @@
   // 手机浏览器只有在 HTTPS 安全上下文中才会提供 WebCodecs（VideoDecoder）
   function securePlayerUrl() {
     if (isDirectHost()) return directHttpsUrl();
-    return state.secureUrl || 'https://YOUR_HOST.ts.net/';
+    // 兜底：从服务端下发的 httpsUrl；服务端没下发时只能让用户改用 HTTPS 地址访问
+    return state.secureUrl || `https://${location.hostname}/`;
   }
 
   function streamCompatibilityIssue() {

@@ -10,6 +10,7 @@ host/drivers/
 
 # Secrets & certificates
 host/certs/
+host/config.json
 *.keystore
 *.key
 *.pem
