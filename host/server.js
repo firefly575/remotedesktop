@@ -36,7 +36,6 @@ const DEFAULT_UPLOAD_DIR = 'G:/download';
 
 const { log } = util;
 const VERSION = '2.0.0';
-const LOCAL_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -429,8 +428,51 @@ function broadcast(obj) {
   sendWsJson(conn.ws, obj);
 }
 
+let localIfAddrsCache = { at: 0, set: new Set() };
+/** 规范化 IP（去掉 ::ffff: 前缀、IPv6 方括号/端口、zone id，转小写） */
+function normAddr(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.startsWith('[')) s = s.slice(1);
+  if (s.includes(']:')) s = s.slice(0, s.indexOf(']:'));
+  if (/^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(s)) s = s.slice(0, s.lastIndexOf(':'));
+  if (s.startsWith('::ffff:')) s = s.slice(7);
+  return s.split('%')[0].toLowerCase();
+}
+
+function isLoopbackAddr(raw) {
+  const s = normAddr(raw);
+  return s === '::1' || /^127\./.test(s);
+}
+
+/** 本机所有网卡地址（含局域网 IP、Tailscale IP）：本机通过自己的 IP 访问也视为本机 */
+function localInterfaceAddrs() {
+  const now = Date.now();
+  if (localIfAddrsCache.at && now - localIfAddrsCache.at < 30000) return localIfAddrsCache.set;
+  const set = new Set();
+  try {
+    const ifs = os.networkInterfaces();
+    for (const name of Object.keys(ifs)) {
+      for (const a of ifs[name] || []) {
+        if (!a || !a.address) continue;
+        set.add(normAddr(a.address));
+      }
+    }
+  } catch (_) { /* ignore */ }
+  localIfAddrsCache = { at: now, set };
+  return set;
+}
+
 function isLocal(req) {
-  return LOCAL_ADDRS.has(req.socket.remoteAddress || '');
+  const peer = normAddr(req.socket && req.socket.remoteAddress);
+  let client = peer;
+  // 本机反代（如 tailscale serve 转发到 127.0.0.1）会带 X-Forwarded-For：以真实客户端 IP 判断，
+  // 避免远程请求经过本机反代后被误判为本机而跳过访问口令/管理台限制
+  const xffRaw = req.headers && typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'] : '';
+  const xff = xffRaw ? normAddr(xffRaw.split(',')[0]) : '';
+  if (xff && isLoopbackAddr(peer)) client = xff;
+  if (!client) return false;
+  return isLoopbackAddr(client) || localInterfaceAddrs().has(client);
 }
 
 function playerAllowed(req, url) {
@@ -904,15 +946,17 @@ async function handleRequest(req, res) {
 
   // ---------- 玩家 API ----------
   if (p === '/api/ping' && method === 'GET') {
+    const localReq = isLocal(req);
     return json(res, 200, {
       ok: true,
       name: '萤火云游戏',
       version: VERSION,
-      authRequired: !!String(config.accessKey || '').trim(),
+      // 本机访问（主机自己打开玩家端/客户端）不需要访问口令，直接进入
+      authRequired: !localReq && !!String(config.accessKey || '').trim(),
       desktopAuth: desktopAuthEnabled(),
       // password 为空时玩家端只显示令牌框
       desktopAuthPassword: !!(config.desktopAuth && config.desktopAuth.password),
-      local: isLocal(req),
+      local: localReq,
       httpsUrl: tailscaleHttpsUrl(),
       wt: wtInfo.enabled ? { host: wtInfo.host, port: wtInfo.port, datagrams: inputFlags().datagram } : null,
       directHttpsPort,

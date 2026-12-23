@@ -67,30 +67,8 @@ const DEFAULT_CONFIG = {
 };
 
 function defaultGames() {
-  return {
-    games: [
-      {
-        id: 'silver-palace',
-        name: '白银之城 Silver Palace',
-        exe: 'A:\\TapTap\\PC Games\\754910\\taptap\\Game\\Silver Palace Tap\\SilverPalace\\Binaries\\Win64\\SilverPalaceClient-Win64-Shipping.exe',
-        args: '',
-        cwd: '',
-        desc: 'TapTap PC 版 · 客户端直启（推荐）',
-        cover: '🏰',
-        enabled: true,
-      },
-      {
-        id: 'silver-palace-launcher',
-        name: 'Silver Palace 启动器',
-        exe: 'A:\\TapTap\\PC Games\\754910\\taptap\\Launcher.exe',
-        args: '',
-        cwd: '',
-        desc: 'TapTap 官方 Launcher.exe（需要管理员 / UAC 环境）',
-        cover: '🎮',
-        enabled: true,
-      },
-    ],
-  };
+  // 白名单默认留空：首次部署后在管理台添加游戏，或直接编辑 host/data/games.json
+  return { games: [] };
 }
 
 const clone = (o) => JSON.parse(JSON.stringify(o));

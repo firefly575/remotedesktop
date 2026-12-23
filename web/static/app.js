@@ -324,7 +324,7 @@
   async function refreshHome(showError) {
     try {
       const ping = await fetch('/api/ping', { cache: 'no-store' }).then((r) => r.json());
-      state.authRequired = !!ping.authRequired;
+      state.authRequired = !!ping.authRequired && ping.local !== true;
       state.desktopAuthRequired = !!ping.desktopAuth;
       state.desktopAuthNeedPassword = ping.desktopAuthPassword === true;
       state.secureUrl = ping.httpsUrl || '';

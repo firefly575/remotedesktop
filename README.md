@@ -279,7 +279,7 @@ D:\Games\MyGame\MyGame.exe
 - 启动器拉起本体、但本体进程不在启动器子进程树里时，用 `tokens` 指定本体窗口标题或 exe 名。例如：
 
 ```json
-"tokens": "SilverPalace SilverPalaceClient-Win64-Shipping"
+"tokens": "MyGame MyGame-Win64-Shipping"
 ```
 
 - `preExe` + `prePorts` 用于私服：如果 `prePorts` 中最后一个端口已经在监听，就跳过 `preExe`；否则先启动 `preExe`，等所有端口就绪后再启动游戏本体。
@@ -389,7 +389,7 @@ D:\Games\MyGame\MyGame.exe
 | --- | --- |
 | `port` | HTTP/WS 端口，默认 8765 |
 | `bind` | 监听地址，默认 `::`（同时支持 IPv4/IPv6）；只想 IPv4 可改 `0.0.0.0` |
-| `accessKey` | 玩家访问口令；**留空 = 不校验**，任何能访问端口的人都能进入 |
+| `accessKey` | 玩家访问口令；**留空 = 不校验**。本机访问（`127.0.0.1` 或主机自身网卡 IP）自动跳过，其他设备需输入口令 |
 | `stream.width/height` | 输出分辨率 |
 | `stream.fps` | 输出帧率 |
 | `stream.bitrate` | 码率上限（kbps） |
@@ -536,13 +536,7 @@ npm run dist       # 打包 portable exe 到 client/dist
 - 日志写入 `host/logs/server.log`；
 - 异常退出后最多重试 3 次。
 
-使用前请把脚本里的：
-
-```powershell
-$hostDir = 'G:\lock\cloudplay\host'
-```
-
-改成你的实际 `host` 目录，然后**以管理员身份**运行：
+脚本会自动使用自身所在的 `host` 目录，无需修改路径。**以管理员身份**运行：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File host\install_autostart.ps1
