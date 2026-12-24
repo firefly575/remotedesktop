@@ -19,6 +19,8 @@ const DEFAULT_CONFIG = {
   port: 8765,
   bind: '0.0.0.0',
   accessKey: '',
+  // 玩家上传文件的保存目录；留空 = 用户目录\Downloads\CloudPlayUploads
+  uploadDir: '',
   stream: {
     width: 1280,
     height: 720,
