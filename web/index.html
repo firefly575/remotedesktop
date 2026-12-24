@@ -177,6 +177,17 @@
       </div>
     </div>
 
+    <!-- 放大后的浮动缩放/移动盘：缩放率大于 100% 时自动显示（点按单步，长按持续） -->
+    <div class="zoom-pad" id="zoomPad" hidden>
+      <button class="zoom-pad-btn zp-minus" id="zpZoomOut" type="button" aria-label="缩小" title="缩小（长按持续）">−</button>
+      <button class="zoom-pad-btn" data-pan="up" type="button" aria-label="向上移动画面" title="向上看（长按持续）">▲</button>
+      <button class="zoom-pad-btn zp-plus" id="zpZoomIn" type="button" aria-label="放大" title="放大（长按持续）">＋</button>
+      <button class="zoom-pad-btn" data-pan="left" type="button" aria-label="向左移动画面" title="向左看（长按持续）">◀</button>
+      <button class="zoom-pad-btn zp-center" id="zpCenter" type="button" aria-label="画面居中" title="点按：画面居中；长按：恢复 100%">100%</button>
+      <button class="zoom-pad-btn" data-pan="right" type="button" aria-label="向右移动画面" title="向右看（长按持续）">▶</button>
+      <button class="zoom-pad-btn" data-pan="down" type="button" aria-label="向下移动画面" title="向下看（长按持续）">▼</button>
+    </div>
+
     <div class="lock-hint" id="lockHint" hidden>鼠标已锁定：移动鼠标转动视角，按 Esc 退出锁定</div>
 
     <div class="overlay" id="overlay">
@@ -219,6 +230,26 @@
               <span class="keymode-desc">始终通过 Tailscale 组网连接</span>
             </button>
           </div>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-label"><span>画面缩放</span><span class="setting-hint" id="zoomHint">100% · 放大后可用方向键移动画面</span></div>
+          <div class="zoom-row">
+            <button class="zoom-step-btn" id="btnZoomOut" type="button" aria-label="缩小" title="缩小（长按持续）">−</button>
+            <div class="zoom-input-wrap">
+              <input id="zoomInput" type="number" inputmode="numeric" pattern="[0-9]*" min="50" max="400" step="10" value="100" aria-label="缩放率（百分比）" autocomplete="off" spellcheck="false">
+              <span class="zoom-unit">%</span>
+            </div>
+            <button class="zoom-step-btn" id="btnZoomIn" type="button" aria-label="放大" title="放大（长按持续）">＋</button>
+          </div>
+          <div class="pan-pad" id="panPad" role="group" aria-label="移动画面">
+            <button class="pan-btn pan-up" data-pan="up" type="button" aria-label="向上移动画面" title="向上看（长按持续）">▲</button>
+            <button class="pan-btn pan-left" data-pan="left" type="button" aria-label="向左移动画面" title="向左看（长按持续）">◀</button>
+            <button class="pan-btn pan-center" id="btnPanCenter" type="button" aria-label="画面居中" title="画面居中">居中</button>
+            <button class="pan-btn pan-right" data-pan="right" type="button" aria-label="向右移动画面" title="向右看（长按持续）">▶</button>
+            <button class="pan-btn pan-down" data-pan="down" type="button" aria-label="向下移动画面" title="向下看（长按持续）">▼</button>
+          </div>
+          <div class="zoom-tip">缩放率可直接输入（50% ~ 400%）；点按 ＋ / − 每次 10%，长按持续放大或缩小；放大后点按方向键移动画面，长按持续移动</div>
         </div>
 
         <div class="setting-group">

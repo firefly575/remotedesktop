@@ -21,6 +21,9 @@
     connModal: $('connModal'), connModalOpts: $('connModalOpts'), connModalHint: $('connModalHint'), connCancel: $('connCancel'),
     btnSettings: $('btnSettings'), settingsModal: $('settingsModal'), btnSettingsClose: $('btnSettingsClose'),
     keyModeOpts: $('keyModeOpts'),
+    zoomInput: $('zoomInput'), zoomHint: $('zoomHint'), btnZoomIn: $('btnZoomIn'), btnZoomOut: $('btnZoomOut'),
+    panPad: $('panPad'), btnPanCenter: $('btnPanCenter'),
+    zoomPad: $('zoomPad'), zpZoomIn: $('zpZoomIn'), zpZoomOut: $('zpZoomOut'), zpCenter: $('zpCenter'),
     connModeOpts: $('connModeOpts'), connModeHint: $('connModeHint'),
     launchTargetOpts: $('launchTargetOpts'), launchTargetHint: $('launchTargetHint'),
     desktopTargetOpts: $('desktopTargetOpts'),
@@ -117,6 +120,8 @@
     // 手机端虚拟键盘
     vkOpen: false, vkPage: 'basic', vkToggled: new Set(), isTouch: false,
     settingsOpen: false,
+    // 画面缩放（本地显示层：只缩放/平移画布，不改变主机分辨率与编码）；panX/panY 为放大后的平移像素
+    zoom: 100, panX: 0, panY: 0,
     // 按键模式：normal=常规（右侧虚拟键盘）；game=游戏模式（屏幕摇杆 + 按键）
     keyMode: localStorage.getItem('cp_key_mode') === 'game' ? 'game' : 'normal',
     // 启动/控制目标：physical=物理桌面；virtual=虚拟桌面（MttVDD 虚拟屏）
@@ -831,6 +836,8 @@
     initVirtualKeyboard(); // 每次进入串流重新判定，仅在手机/触屏端显示呼出按钮
     closeTextModal();
     applyPlayerModeChrome();
+    state.panX = 0; state.panY = 0; // 每次进入串流画面回到居中
+    applyVideoTransform();
     els.hudStats.textContent = '正在建立串流…';
     els.overlay.hidden = false;
     if (isDesktop) {
@@ -2204,6 +2211,187 @@
     vkReleaseToggles();
   }
 
+  // ---------------- 画面缩放 / 移动（仅本地显示层：缩放 + 平移画布，不改变主机分辨率与编码）
+  const ZOOM_MIN = 50;
+  const ZOOM_MAX = 400;
+  const ZOOM_TAP_STEP = 10;
+  function clampZoom(v) {
+    const n = Math.round(Number(v));
+    if (!isFinite(n)) return state.zoom;
+    return Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, n));
+  }
+  function syncZoomUI() {
+    const z = state.zoom;
+    const pct = z + '%';
+    if (els.zoomInput && document.activeElement !== els.zoomInput) els.zoomInput.value = String(z);
+    if (els.zoomHint) {
+      els.zoomHint.textContent = z > 100
+        ? `当前 ${pct} · 可用方向键移动画面`
+        : `${pct} · 范围 ${ZOOM_MIN}%~${ZOOM_MAX}%，放大后可用方向键移动画面`;
+    }
+    if (els.zpCenter) els.zpCenter.textContent = pct;
+    const panOff = z <= 100;
+    if (els.btnPanCenter) els.btnPanCenter.classList.toggle('is-disabled', panOff);
+    for (const root of [els.panPad, els.zoomPad]) {
+      if (!root) continue;
+      root.querySelectorAll('[data-pan]').forEach((b) => b.classList.toggle('is-disabled', panOff));
+    }
+    const atMin = z <= ZOOM_MIN;
+    const atMax = z >= ZOOM_MAX;
+    if (els.btnZoomOut) els.btnZoomOut.classList.toggle('is-disabled', atMin);
+    if (els.btnZoomIn) els.btnZoomIn.classList.toggle('is-disabled', atMax);
+    if (els.zpZoomOut) els.zpZoomOut.classList.toggle('is-disabled', atMin);
+    if (els.zpZoomIn) els.zpZoomIn.classList.toggle('is-disabled', atMax);
+  }
+  function applyVideoTransform() {
+    const canvas = els.video;
+    if (!canvas) return;
+    const s = state.zoom / 100;
+    // offsetWidth/offsetHeight 不受 transform 影响，是 layoutVideo 设置的未缩放显示尺寸
+    const baseW = canvas.offsetWidth || parseFloat(canvas.style.width) || 0;
+    const baseH = canvas.offsetHeight || parseFloat(canvas.style.height) || 0;
+    if (s <= 1) { state.panX = 0; state.panY = 0; }
+    const maxX = Math.max(0, (baseW * (s - 1)) / 2);
+    const maxY = Math.max(0, (baseH * (s - 1)) / 2);
+    state.panX = Math.max(-maxX, Math.min(maxX, state.panX));
+    state.panY = Math.max(-maxY, Math.min(maxY, state.panY));
+    canvas.style.transformOrigin = '50% 50%';
+    canvas.style.transform = (s === 1 && !state.panX && !state.panY)
+      ? ''
+      : `translate3d(${Math.round(state.panX)}px, ${Math.round(state.panY)}px, 0) scale(${s})`;
+    // 放大时在玩家视图显示浮动缩放/移动盘
+    if (els.zoomPad) els.zoomPad.hidden = !(state.view === 'player' && s > 1);
+    syncZoomUI();
+  }
+  function setZoom(next) {
+    const z = clampZoom(next);
+    if (z !== state.zoom) {
+      state.zoom = z;
+      try { localStorage.setItem('cp_video_zoom', String(z)); } catch (err) { /* ignore */ }
+      applyVideoTransform();
+    } else {
+      syncZoomUI();
+    }
+  }
+  function zoomBy(delta) { setZoom(state.zoom + delta); }
+  // 长按缩放：按住越久步进越大，避免从 50% 到 400% 等太久
+  function zoomHoldTick(dir, elapsed) {
+    const step = elapsed > 1600 ? 18 : elapsed > 700 ? 10 : 5;
+    zoomBy(dir * step);
+  }
+  function panBy(dx, dy) {
+    if (state.zoom <= 100) return;
+    state.panX += dx;
+    state.panY += dy;
+    applyVideoTransform();
+  }
+  function panReset() {
+    if (!state.panX && !state.panY) return;
+    state.panX = 0; state.panY = 0;
+    applyVideoTransform();
+  }
+  // 方向键语义：按「右」表示看画面右侧 → 画布向左移（panX 减小）；上下同理
+  function panDirection(dir, factor) {
+    if (state.zoom <= 100) return;
+    const pw = (els.player && els.player.clientWidth) || window.innerWidth || 360;
+    const ph = (els.player && els.player.clientHeight) || window.innerHeight || 640;
+    if (dir === 'left') panBy(pw * factor, 0);
+    else if (dir === 'right') panBy(-pw * factor, 0);
+    else if (dir === 'up') panBy(0, ph * factor);
+    else if (dir === 'down') panBy(0, -ph * factor);
+  }
+  // 点按触发一次 onTap；按住超过 tapDelay 后每 tickMs 持续触发 onTick(elapsed)
+  function bindHoldButton(el, opts) {
+    if (!el) return;
+    const tapDelay = opts.tapDelay || 280;
+    const tickMs = opts.tickMs || 70;
+    let holdTimer = null, tickTimer = null, active = false;
+    const stop = () => {
+      if (!active) return;
+      active = false;
+      clearTimeout(holdTimer); holdTimer = null;
+      clearInterval(tickTimer); tickTimer = null;
+      el.classList.remove('holding');
+    };
+    el.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (active) return;
+      active = true;
+      const startAt = performance.now();
+      try { el.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      el.classList.add('holding');
+      try { if (opts.onTap) opts.onTap(); } catch (err) { /* ignore */ }
+      if (opts.onTick) {
+        holdTimer = setTimeout(() => {
+          holdTimer = null;
+          if (!active) return;
+          tickTimer = setInterval(() => {
+            if (!active) return;
+            try { opts.onTick(performance.now() - startAt); } catch (err) { /* ignore */ }
+          }, tickMs);
+        }, tapDelay);
+      }
+    });
+    el.addEventListener('pointerup', stop);
+    el.addEventListener('pointercancel', stop);
+    el.addEventListener('lostpointercapture', stop);
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+    el.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); });
+  }
+  function initZoomControls() {
+    const saved = parseInt(localStorage.getItem('cp_video_zoom'), 10);
+    state.zoom = clampZoom(isFinite(saved) ? saved : 100);
+    if (els.zoomInput) {
+      const commit = () => {
+        const raw = String(els.zoomInput.value || '').replace(/[^\d.]/g, '');
+        const n = raw === '' ? NaN : Number(raw);
+        if (isFinite(n)) setZoom(n);
+        els.zoomInput.value = String(state.zoom);
+      };
+      els.zoomInput.addEventListener('change', commit);
+      els.zoomInput.addEventListener('blur', commit);
+      els.zoomInput.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') { e.preventDefault(); commit(); els.zoomInput.blur(); }
+        else if (e.key === 'Escape') { els.zoomInput.value = String(state.zoom); els.zoomInput.blur(); }
+      });
+      els.zoomInput.addEventListener('focus', () => { try { els.zoomInput.select(); } catch (err) { /* ignore */ } });
+      els.zoomInput.addEventListener('pointerdown', (e) => e.stopPropagation());
+    }
+    const zoomIn = () => zoomBy(ZOOM_TAP_STEP);
+    const zoomOut = () => zoomBy(-ZOOM_TAP_STEP);
+    for (const el of [els.btnZoomIn, els.zpZoomIn]) {
+      bindHoldButton(el, { onTap: zoomIn, onTick: (elapsed) => zoomHoldTick(1, elapsed) });
+    }
+    for (const el of [els.btnZoomOut, els.zpZoomOut]) {
+      bindHoldButton(el, { onTap: zoomOut, onTick: (elapsed) => zoomHoldTick(-1, elapsed) });
+    }
+    for (const root of [els.panPad, els.zoomPad]) {
+      if (!root) continue;
+      root.querySelectorAll('[data-pan]').forEach((btn) => {
+        const dir = btn.dataset.pan;
+        bindHoldButton(btn, {
+          tapDelay: 260,
+          tickMs: 50,
+          onTap: () => panDirection(dir, 0.06),
+          onTick: () => panDirection(dir, 0.02),
+        });
+      });
+    }
+    bindHoldButton(els.btnPanCenter, { onTap: panReset });
+    // 浮动盘中间的百分比：点按居中，长按恢复 100%
+    bindHoldButton(els.zpCenter, {
+      onTap: panReset,
+      onTick: () => { if (state.zoom > 100) setZoom(100); },
+      tapDelay: 420,
+      tickMs: 80,
+    });
+    syncZoomUI();
+    applyVideoTransform();
+  }
+
   // 画布按视频真实宽高比等比缩放（contain），不依赖 object-fit，避免不同屏幕比例下被拉伸变形
   function layoutVideo() {
     const canvas = els.video;
@@ -2225,6 +2413,7 @@
     canvas.style.top = Math.round((r.height - h) / 2) + 'px';
     canvas.style.right = 'auto';
     canvas.style.bottom = 'auto';
+    applyVideoTransform(); // 显示尺寸变化后重新约束平移范围并保持当前缩放
   }
   window.addEventListener('resize', layoutVideo);
   window.addEventListener('orientationchange', () => { setTimeout(layoutVideo, 120); });
@@ -2836,6 +3025,7 @@
     if (state.settingsOpen) return;
     state.settingsOpen = true;
     updateConnModeUI();
+    syncZoomUI();
     els.settingsModal.hidden = false;
   }
   function closeSettings() {
@@ -3395,6 +3585,7 @@
   applyKeyModeUI();
   updateConnModeUI();
   updateSoundButton();
+  initZoomControls();
   window.addEventListener('pagehide', () => {
     try {
       if (state.ws && state.ws.readyState === 1) state.ws.close();
