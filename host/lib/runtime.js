@@ -342,9 +342,9 @@ class GameRuntime {
 
     const exe = game.exe;
     const isBat = /\.(bat|cmd)$/i.test(exe);
-    // Steam 快捷方式（.url）：由 ShellExecute 交给 Steam 处理，cmd 会很快退出，
+    // Steam 快捷方式（.url）/ Windows 快捷方式（.lnk）：由 ShellExecute 交给系统处理，cmd 会很快退出，
     // 需要按「启动器」处理并给 Steam/UAC 留出较长的窗口出现宽限期。
-    const isUrl = /\.url$/i.test(exe);
+    const isLink = /\.(url|lnk)$/i.test(exe);
     const isGenshin = /genshin/i.test(String(game.id || '')) || /^(yuanshen|genshinimpact)\.exe$/i.test(path.basename(exe));
     if (isGenshin) this._ensureGenshinResolution(1920, 1080);
     let cwd = path.dirname(exe);
@@ -369,8 +369,8 @@ class GameRuntime {
       try {
         if (isBat) {
           child = this._spawnBat(exe, cwd, { detached: false, stdio: 'ignore' });
-        } else if (isUrl) {
-          // .url 不是可执行文件：必须用 ShellExecute（cmd start）交给系统注册的协议处理器（Steam）。
+        } else if (isLink) {
+          // .url / .lnk 不是可执行文件：必须用 ShellExecute（cmd start）交给系统处理（Steam 协议 / 快捷方式目标）。
           child = spawn('cmd.exe', ['/d', '/s', '/c', 'start', '""', exe], {
             cwd, detached: false, windowsHide: true, stdio: 'ignore',
           });
@@ -400,9 +400,9 @@ class GameRuntime {
           findTimer: null,
           target,
           virtualPrimary: dispState.virtualPrimary,
-          isLauncher: /launcher|启动器/i.test(path.basename(exe)) || isBat || isUrl,
+          isLauncher: /launcher|启动器/i.test(path.basename(exe)) || isBat || isLink,
           isBat,
-          isUrl,
+          isLink,
           hwndFoundAt: 0,
           settleMs: isGenshin ? 15000 : 0,
         };
@@ -499,7 +499,7 @@ class GameRuntime {
         log.info(`game window found hwnd=${hwnd} pid=${entry.pid} target=${entry.target || 'physical'} admin=${win.isAdmin()}`);
         return;
       }
-      const findTimeoutMs = entry.isUrl ? 180000 : 120000;
+      const findTimeoutMs = entry.isLink ? 180000 : 120000;
       if (Date.now() - entry.startedAt > findTimeoutMs) {
         log.warn(`game window not found in ${Math.round(findTimeoutMs / 1000)}s, fallback to new-window matching`);
         return;
@@ -515,8 +515,8 @@ class GameRuntime {
    * 启动较久之后只用 pid / 标题关键词匹配，避免把别的新弹窗误认成游戏。
    */
   _refind(entry) {
-    // 启动器交接 / UAC 授权等待 / Steam 拉起游戏可能比较久，放宽到 120 秒（.url 180 秒）内允许「启动后新出现的大窗口」兜底
-    const allowNew = Date.now() - entry.startedAt < (entry.isUrl ? 180000 : 120000);
+    // 启动器交接 / UAC 授权等待 / Steam 拉起游戏可能比较久，放宽到 120 秒（.url/.lnk 180 秒）内允许「启动后新出现的大窗口」兜底
+    const allowNew = Date.now() - entry.startedAt < (entry.isLink ? 180000 : 120000);
     const hwnd = win.findGameWindow(new Set([entry.pid]), util.windowTokens(entry.game), allowNew ? entry.before : null, entry.beforePids);
     if (hwnd && hwnd !== entry.hwnd) {
       entry.hwnd = hwnd;
@@ -580,8 +580,8 @@ class GameRuntime {
           const h = this._refind(entry);
           if (h || win.isWindowVisible(entry.hwnd)) {
             entry.exitTime = null;
-          } else if ((entry.isBat || entry.isUrl) && !entry.hwnd && Date.now() - entry.startedAt < (entry.isUrl ? 180000 : 120000)) {
-            // .bat / .url 启动的外壳进程（cmd / Steam 协议处理器）会很快退出，
+          } else if ((entry.isBat || entry.isLink) && !entry.hwnd && Date.now() - entry.startedAt < (entry.isLink ? 180000 : 120000)) {
+            // .bat / .url / .lnk 启动的外壳进程（cmd / Steam 协议处理器）会很快退出，
             // 与游戏本体窗口出现之间可能隔了 UAC 确认 + Steam 启动：等窗口出现再判断退出
             entry.exitTime = null;
           } else if (entry.exitTime == null) {

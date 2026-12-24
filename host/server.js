@@ -740,8 +740,8 @@ function scanExternalRunning(force) {
   for (const g of all) {
     if (!g.enabled) continue;
     const exe = String(g.exe || '');
-    const base = path.basename(exe).replace(/\.(exe|bat|cmd|url)$/i, '').toLowerCase();
-    if (!base || GENERIC_EXE_BASES.has(base) || /\.(bat|cmd|url)$/i.test(exe)) continue;
+    const base = path.basename(exe).replace(/\.(exe|bat|cmd|url|lnk)$/i, '').toLowerCase();
+    if (!base || GENERIC_EXE_BASES.has(base) || /\.(bat|cmd|url|lnk)$/i.test(exe)) continue;
     const pid = byName.get(base);
     if (pid && !claimed.has(pid)) {
       claimed.add(pid);
@@ -752,8 +752,8 @@ function scanExternalRunning(force) {
   for (const g of all) {
     if (!g.enabled || list.some((x) => x.id === g.id)) continue;
     const exe = String(g.exe || '');
-    const base = path.basename(exe).replace(/\.(exe|bat|cmd|url)$/i, '').toLowerCase();
-    const generic = !base || GENERIC_EXE_BASES.has(base) || /\.(bat|cmd|url)$/i.test(exe);
+    const base = path.basename(exe).replace(/\.(exe|bat|cmd|url|lnk)$/i, '').toLowerCase();
+    const generic = !base || GENERIC_EXE_BASES.has(base) || /\.(bat|cmd|url|lnk)$/i.test(exe);
     if (!generic) continue;
     let tokens = [];
     try { tokens = util.windowTokens(g).filter((t) => /^[a-z0-9\u4e00-\u9fff]{4,}$/.test(t)); } catch (_) { tokens = []; }
@@ -1471,9 +1471,12 @@ function onPlayerSocket(ws, req, url) {
   conn.audioPackets = 0;
   conn.audioSkipped = 0;
   conn.audioBytes = 0;
+  conn.lastADiagAt = 0;
   invalidateRectCache();
   lastConn = { ip, at: Date.now() };
   log.info('player connected from', ip, `mode=${conn.mode}${conn.desktopTarget ? ' target=' + conn.desktopTarget : ''} transport=${conn.transport}`);
+  // 记录客户端 UA（用于判断手机浏览器/WebView 版本与音频能力问题）
+  try { log.info('client ua:', String((req.headers && req.headers['user-agent']) || '').slice(0, 200)); } catch (_) { /* ignore */ }
 
   // 游戏模式：主机上有手动启动的游戏（服务端没有跟踪到）时，直接接管它的进程和窗口
   if (wantedMode === 'game' && !(runtime && runtime.active)) {
@@ -1568,6 +1571,35 @@ function onPlayerSocket(ws, req, url) {
       // 不再重启 ffmpeg 来「立刻给关键帧」：重启一次会让画面冻结 0.5~1.5 秒，
       // 而编码器现在约每 1.2 秒就有一个 IDR 关键帧，客户端只需等下一个关键帧即可恢复。
       conn.keyframeReqs = (conn.keyframeReqs || 0) + 1;
+      return;
+    }
+    if (msg.t === 'adiag') {
+      // 客户端音频管线诊断（手机端是否支持 AudioDecoder、AudioContext 是否被挂起、是否走兜底等）
+      const now = Date.now();
+      if (msg.why || !conn.lastADiagAt || now - conn.lastADiagAt >= 5000) {
+        conn.lastADiagAt = now;
+        const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+        log.info('client audio diag:', JSON.stringify({
+          why: String(msg.why || '').slice(0, 60),
+          mode: String(msg.mode || '').slice(0, 16),
+          sup: !!msg.supported,
+          fb: !!msg.fallback,
+          compat: !!msg.compat,
+          muted: !!msg.muted,
+          pkts: num(msg.pkts),
+          dec: num(msg.dec),
+          drops: num(msg.drops),
+          err: num(msg.err),
+          under: num(msg.under),
+          level: msg.level == null ? null : num(msg.level),
+          ctx: String(msg.ctx || '').slice(0, 16),
+          ctxRate: num(msg.ctxRate),
+          decState: String(msg.decState || '').slice(0, 16),
+          vis: String(msg.vis || '').slice(0, 12),
+          reason: String(msg.reason || '').slice(0, 40),
+          ua: msg.ua ? String(msg.ua).slice(0, 180) : undefined,
+        }));
+      }
       return;
     }
     handleInput(msg);

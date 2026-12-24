@@ -29,7 +29,7 @@
     desktopTargetOpts: $('desktopTargetOpts'),
     btnLockMouse: $('btnLockMouse'), btnRightMode: $('btnRightMode'),
     btnKeyboard: $('btnKeyboard'), btnFullscreen: $('btnFullscreen'), btnEndGame: $('btnEndGame'),
-    btnSound: $('btnSound'), btnSound2: $('btnSound2'),
+    btnSound: $('btnSound'), btnSound2: $('btnSound2'), btnAudioCompat: $('btnAudioCompat'),
     lockHint: $('lockHint'),
     btnVkToggle: $('btnVkToggle'), virtualKeypad: $('virtualKeypad'),
     vkTabs: $('vkTabs'), vkBody: $('vkBody'), btnVkClose: $('btnVkClose'),
@@ -102,8 +102,14 @@
     audio: {
       available: false, supported: true, config: null, decoder: null, decoderFails: 0,
       ctx: null, gain: null, ctxRate: 0, playAt: 0, sources: new Set(),
-      muted: localStorage.getItem('cp_audio_muted') === '1',
+      // 静音只在本次串流内有效：不再从 localStorage 恢复，避免旧偏好导致「一进游戏就没声音」
+      muted: false,
+      // 兼容播放（MSE 封装 <audio>）手动开关：WebCodecs 看似正常但手机仍无声时可用
+      compat: localStorage.getItem('cp_audio_compat') === '1',
       packets: 0, decoded: 0, drops: 0, bytes: 0, lat: null, errors: 0, underruns: 0, lastPacketAt: 0,
+      // 手机兼容：WebCodecs AudioDecoder 不可用/解码失败时切到 MSE(WebM/Opus) 兜底
+      mode: '', reason: '', useFallback: false, fallbackActive: false, fallback: null,
+      hintShown: '', lastDiagAt: 0, lastDiagWhy: '', diagUaSent: false, lastResumeTryAt: 0,
     },
     homeTab: 'games',
     videoStarted: false, currentGame: null, currentMode: 'game',
@@ -830,6 +836,10 @@
     state.reconnectAttempts = 0;
     state.reconnectScheduled = false;
     tryEnterFullscreen(); // 必须在点击手势同步栈内触发
+    // 每次进入串流都默认开启声音（静音仅本次串流内有效），避免旧静音偏好导致听不到游戏声音
+    state.audio.muted = false;
+    if (state.audio.gain) { try { state.audio.gain.gain.value = 1; } catch (err) { /* ignore */ } }
+    updateSoundButton();
     ensureAudioContext(); // 手机浏览器要求 AudioContext 在用户手势内创建/恢复
 
     showView('player');
@@ -982,6 +992,10 @@
       available: state.audio.available,
       supported: state.audio.supported,
       muted: state.audio.muted,
+      mode: state.audio.mode || '',
+      fallback: !!state.audio.fallbackActive,
+      reason: state.audio.reason || '',
+      ctxRate: state.audio.ctxRate || 0,
       packets: state.audio.packets,
       decoded: state.audio.decoded,
       drops: state.audio.drops,
@@ -1030,7 +1044,12 @@
     if (lat != null) parts.push(`${lat}ms`);
     if (state.fbLat != null) parts.push(`反馈${Math.round(state.fbLat)}ms`);
     if (state.fps) parts.push(`${state.fps}fps`);
-    if (state.audio.available && state.audio.supported) parts.push(state.audio.muted ? '声音关' : '声音开');
+    if (state.audio.available) {
+      if (!state.audio.supported) parts.push('声音不可用');
+      else if (state.audio.muted) parts.push('声音关');
+      else if (state.audio.ctx && state.audio.ctx.state === 'suspended') parts.push('声音待解锁');
+      else parts.push('声音开');
+    }
     const si = state.streamInfo;
     if (si && si.width) parts.push(`${si.width}×${si.height}`);
     els.hudStats.textContent = parts.join(' · ');
@@ -1478,7 +1497,7 @@
     }
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) { a.supported = false; return null; }
+      if (!Ctx) { a.supported = false; a.reason = 'no-audio-ctx'; return null; }
       try { a.ctx = new Ctx({ sampleRate: 48000, latencyHint: 'interactive' }); }
       catch (err) { a.ctx = new Ctx({ latencyHint: 'interactive' }); }
       a.ctxRate = a.ctx.sampleRate;
@@ -1486,12 +1505,109 @@
       a.gain.gain.value = a.muted ? 0 : 1;
       a.gain.connect(a.ctx.destination);
       a.playAt = 0;
-      if (a.ctx.state === 'suspended') { try { a.ctx.resume().catch(() => {}); } catch (err) { /* ignore */ } }
+      try {
+        a.ctx.onstatechange = () => {
+          const st = a.ctx ? a.ctx.state : '';
+          if (st === 'running') {
+            if (a.reason === 'ctx-suspended') a.reason = '';
+            reportAudioDiag('ctx-running', true);
+          } else if (st === 'suspended') {
+            a.reason = 'ctx-suspended';
+            reportAudioDiag('ctx-suspended', true);
+          }
+          updateSoundButton();
+          updateHudStats();
+        };
+      } catch (err) { /* ignore */ }
+      if (a.ctx.state === 'suspended') {
+        a.reason = 'ctx-suspended';
+        try { a.ctx.resume().catch(() => {}); } catch (err) { /* ignore */ }
+      }
     } catch (err) {
       a.ctx = null;
+      a.gain = null;
       a.supported = false;
+      a.reason = 'ctx-failed';
     }
     return a.ctx;
+  }
+
+  // 任何用户手势内调用：恢复被浏览器挂起的 AudioContext，并唤醒兜底 <audio>
+  function unlockAudioOutput() {
+    const a = state.audio;
+    const ctx = a.ctx;
+    if (ctx && ctx.state === 'suspended') {
+      try { ctx.resume().catch(() => {}); } catch (err) { /* ignore */ }
+      // Chrome 规则：用户手势内调用 source.start() 也能恢复 AudioContext
+      try {
+        const b = ctx.createBuffer(1, 1, ctx.sampleRate || 44100);
+        const s = ctx.createBufferSource();
+        s.buffer = b;
+        s.connect(ctx.destination);
+        s.start(0);
+      } catch (err) { /* ignore */ }
+    }
+    const fb = a.fallback;
+    if (fb && fb.audioEl) {
+      try {
+        if (fb.audioEl.paused) {
+          const pr = fb.audioEl.play();
+          if (pr && pr.catch) pr.catch(() => {});
+        }
+      } catch (err) { /* ignore */ }
+    }
+  }
+
+  function bindAudioUnlock() {
+    const onGesture = () => { if (state.view === 'player') unlockAudioOutput(); };
+    for (const ev of ['pointerdown', 'touchend', 'click', 'keydown']) {
+      window.addEventListener(ev, onGesture, true);
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && state.view === 'player') {
+        unlockAudioOutput();
+        reportAudioDiag('visible', true);
+      }
+    });
+    window.addEventListener('pageshow', () => { if (state.view === 'player') unlockAudioOutput(); });
+  }
+
+  function audioHintOnce(kind, text) {
+    const a = state.audio;
+    if (a.hintShown === kind) return;
+    a.hintShown = kind;
+    showToast(text, 4200);
+  }
+
+  // 把手机端音频管线状态上报到主机日志（每 3 秒/状态变化），便于定位手机无声原因
+  function reportAudioDiag(why, force) {
+    const a = state.audio;
+    const now = Date.now();
+    if (!force && now - (a.lastDiagAt || 0) < 3000) return;
+    a.lastDiagAt = now;
+    if (why) a.lastWhy = String(why).slice(0, 60);
+    const msg = {
+      t: 'adiag',
+      why: force ? String(why || '').slice(0, 60) : '',
+      mode: a.mode || '',
+      supported: !!a.supported,
+      fallback: !!a.fallbackActive,
+      compat: !!a.compat,
+      muted: !!a.muted,
+      pkts: a.packets | 0,
+      dec: a.decoded | 0,
+      drops: a.drops | 0,
+      err: a.errors | 0,
+      under: a.underruns | 0,
+      level: a.level == null ? null : Math.round(a.level * 1000) / 1000,
+      ctx: a.ctx ? a.ctx.state : '',
+      ctxRate: a.ctxRate || 0,
+      decState: a.decoder ? a.decoder.state : '',
+      vis: document.visibilityState || '',
+      reason: a.reason || '',
+    };
+    if (!a.diagUaSent) { a.diagUaSent = true; msg.ua = String(navigator.userAgent || '').slice(0, 180); }
+    try { if (state.ws && state.ws.readyState === 1) state.ws.send(JSON.stringify(msg)); } catch (err) { /* ignore */ }
   }
 
   function closeAudioDecoder() {
@@ -1511,15 +1627,17 @@
     a.playAt = 0;
   }
 
-  // 断开/重连时重置声音管线（保留 AudioContext 与「静音」偏好：重连后无需重新手势解锁，也能立刻出声）
+  // 断开/重连时重置声音管线（保留 AudioContext：重连后无需重新手势解锁，也能立刻出声）
   function resetAudio() {
     stopAudioSources();
     closeAudioDecoder();
+    closeFallbackAudio();
     const a = state.audio;
     a.available = false;
     a.config = null;
     a.playAt = 0;
     a.packets = 0; a.decoded = 0; a.drops = 0; a.bytes = 0; a.lat = null; a.errors = 0; a.underruns = 0; a.decoderFails = 0; a.level = null;
+    a.mode = ''; a.reason = ''; a.useFallback = false; a.fallbackActive = false; a.hintShown = '';
     updateSoundButton();
   }
 
@@ -1528,8 +1646,10 @@
     resetAudio();
     const a = state.audio;
     const ctx = a.ctx;
+    if (ctx) { try { ctx.onstatechange = null; } catch (err) { /* ignore */ } }
     a.ctx = null; a.gain = null; a.ctxRate = 0;
     if (ctx) { try { ctx.close().catch(() => {}); } catch (err) { /* ignore */ } }
+    a.lastDiagAt = 0; a.lastWhy = '';
   }
 
   function base64ToBytes(b64) {
@@ -1541,36 +1661,99 @@
 
   function updateSoundButton() {
     const a = state.audio;
-    const label = !a.available ? '声音' : (a.muted ? '声音 关' : '声音 开');
+    let label = '声音';
+    let off = false;
+    let title = '主机未开启声音或尚未连接';
+    if (a.available) {
+      if (a.muted) { label = '声音 关'; off = true; title = '手机当前静音，点击开启主机声音'; }
+      else if (!a.supported) { label = '声音不可用'; off = true; title = '当前浏览器不支持声音解码'; }
+      else if (a.ctx && a.ctx.state === 'suspended') { label = '点此开声'; off = true; title = '浏览器暂停了音频，点击恢复播放'; }
+      else { label = '声音 开'; title = '主机声音正在手机上播放，点击静音'; }
+    }
     for (const el of [els.btnSound, els.btnSound2]) {
       if (!el) continue;
       el.textContent = label;
-      el.classList.toggle('off', !!a.muted);
-      el.title = a.muted ? '手机当前静音，点击开启主机声音' : '主机声音正在手机上播放，点击静音';
+      el.classList.toggle('off', off);
+      el.title = title;
     }
+    if (els.btnAudioCompat) {
+      els.btnAudioCompat.textContent = a.compat ? '兼容声 开' : '兼容声 关';
+      els.btnAudioCompat.title = a.compat
+        ? '当前使用兼容播放（MSE 封装 <audio>）；点击切回默认 WebCodecs 解码'
+        : '手机听不到声音时可开启兼容播放（MSE 封装 <audio>）';
+    }
+  }
+
+  // 切换默认 WebCodecs 与 MSE 兼容播放，立即重建当前声音管线
+  function reinitAudioPipeline() {
+    const a = state.audio;
+    if (!a.available || !a.config) { updateSoundButton(); return; }
+    const cfg = a.config;
+    closeAudioDecoder();
+    stopAudioSources();
+    closeFallbackAudio();
+    a.decoder = null;
+    a.mode = ''; a.reason = ''; a.useFallback = false; a.fallbackActive = false;
+    a.supported = true;
+    a.errors = 0; a.decoderFails = 0; a.hintShown = '';
+    setupAudio({ enabled: true, codec: cfg.codec, sampleRate: cfg.sampleRate, channels: cfg.channels, description: cfg.description });
+  }
+
+  function toggleAudioCompat() {
+    const a = state.audio;
+    a.compat = !a.compat;
+    try { localStorage.setItem('cp_audio_compat', a.compat ? '1' : '0'); } catch (err) { /* ignore */ }
+    reinitAudioPipeline();
+    updateSoundButton();
+    updateHudStats();
+    showToast(a.compat ? '已开启声音兼容模式（如仍无声请检查手机媒体音量）' : '已切回默认声音模式');
   }
 
   function toggleAudioMuted() {
     const a = state.audio;
     a.muted = !a.muted;
-    try { localStorage.setItem('cp_audio_muted', a.muted ? '1' : '0'); } catch (err) { /* ignore */ }
     if (a.gain) { try { a.gain.gain.value = a.muted ? 0 : 1; } catch (err) { /* ignore */ } }
-    const ctx = ensureAudioContext();
-    if (ctx && ctx.state === 'suspended') { try { ctx.resume().catch(() => {}); } catch (err) { /* ignore */ } }
+    const fb = a.fallback;
+    if (fb && fb.audioEl) {
+      try { fb.audioEl.muted = !!a.muted; fb.audioEl.volume = a.muted ? 0 : 1; } catch (err) { /* ignore */ }
+    }
+    ensureAudioContext();
+    unlockAudioOutput();
     updateSoundButton();
+    updateHudStats();
+    reportAudioDiag(a.muted ? 'user-muted' : 'user-unmuted', true);
     showToast(a.muted ? '手机已静音（主机仍然不会播放声音）' : '已开启手机播放主机声音');
+  }
+
+  function makeAudioDecoderConfig(cfg, withDescription) {
+    const conf = { codec: cfg.codec, sampleRate: cfg.sampleRate, numberOfChannels: cfg.channels };
+    if (withDescription && cfg.description) conf.description = base64ToBytes(cfg.description);
+    return conf;
+  }
+
+  // 创建并配置 WebCodecs 解码器；先带 OpusHead，失败再尝试不带 description 的配置
+  function createWebCodecsDecoder(withDescription) {
+    const a = state.audio;
+    const cfg = a.config;
+    if (!cfg || typeof window.AudioDecoder !== 'function') return null;
+    let dec = null;
+    try {
+      dec = new AudioDecoder({
+        output: (data) => onAudioData(data),
+        error: (err) => { a.errors += 1; onAudioDecoderError(err); },
+      });
+      dec.configure(makeAudioDecoderConfig(cfg, withDescription));
+      return dec;
+    } catch (err) {
+      try { if (dec && dec.state !== 'closed') dec.close(); } catch (e) { /* ignore */ }
+      return null;
+    }
   }
 
   function setupAudio(msg) {
     const a = state.audio;
     if (!msg || msg.enabled === false) { teardownAudio(); return; }
     a.available = true;
-    if (typeof window.AudioDecoder !== 'function') {
-      a.supported = false;
-      a.config = null;
-      updateSoundButton();
-      return;
-    }
     const codec = msg.codec || 'opus';
     const sampleRate = parseInt(msg.sampleRate, 10) || 48000;
     const channels = parseInt(msg.channels, 10) || 2;
@@ -1580,53 +1763,327 @@
       updateSoundButton();
       return;
     }
+    if (a.fallback && a.config && a.config.codec === codec && a.config.sampleRate === sampleRate && a.config.channels === channels && a.config.description === descB64) {
+      a.available = true;
+      updateSoundButton();
+      return;
+    }
     closeAudioDecoder();
     stopAudioSources();
+    closeFallbackAudio();
     a.supported = true;
+    a.reason = '';
+    a.mode = '';
+    a.useFallback = false;
+    a.fallbackActive = false;
+    a.hintShown = '';
     a.config = { codec, sampleRate, channels, description: descB64 };
     a.decoderFails = 0;
     ensureAudioContext();
-    try {
-      const dec = new AudioDecoder({
-        output: (data) => onAudioData(data),
-        error: (err) => { a.errors += 1; onAudioDecoderError(err); },
-      });
-      const conf = { codec, sampleRate, numberOfChannels: channels };
-      if (descB64) conf.description = base64ToBytes(descB64);
-      dec.configure(conf);
+    if (a.compat) {
+      // 用户手动开启「兼容声」：无视 WebCodecs，直接用 MSE 封装 <audio> 播放
+      a.useFallback = true;
+      if (startFallbackAudio('compat-mode')) { a.mode = 'fallback'; }
+      else { a.supported = false; a.reason = 'unsupported'; }
+      updateSoundButton();
+      reportAudioDiag('setup:fallback-compat', true);
+      return;
+    }
+    if (typeof window.AudioDecoder !== 'function') {
+      // 老版本 WebView / 浏览器没有 AudioDecoder：直接用 MSE(WebM/Opus) 兜底
+      a.useFallback = true;
+      if (startFallbackAudio('no-audiodecoder')) { a.mode = 'fallback'; }
+      else { a.supported = false; a.reason = 'unsupported'; }
+      updateSoundButton();
+      reportAudioDiag('setup:fallback-no-decoder', true);
+      return;
+    }
+    let dec = createWebCodecsDecoder(true);
+    if (!dec) dec = createWebCodecsDecoder(false);
+    if (dec) {
       a.decoder = dec;
-    } catch (err) {
-      a.supported = false;
-      a.errors += 1;
+      a.mode = 'webcodecs';
+    } else {
+      // 有 AudioDecoder 但配置失败（部分手机 WebView 不支持 Opus 解码）：切兜底
+      a.useFallback = true;
+      if (startFallbackAudio('configure-failed')) { a.mode = 'fallback'; }
+      else { a.supported = false; a.reason = 'unsupported'; }
     }
     updateSoundButton();
+    reportAudioDiag('setup:' + (a.mode || 'failed'), true);
   }
 
   function teardownAudio() {
     const a = state.audio;
     closeAudioDecoder();
     stopAudioSources();
+    closeFallbackAudio();
     a.available = false;
     a.config = null;
+    a.mode = ''; a.reason = ''; a.useFallback = false; a.fallbackActive = false; a.hintShown = '';
     updateSoundButton();
   }
 
   function onAudioDecoderError(err) {
     const a = state.audio;
+    const msg = String((err && err.message) || err || 'decoder-error');
     a.decoderFails = (a.decoderFails || 0) + 1;
-    const cfg = a.config;
-    if (!cfg || a.decoderFails > 5) return; // 避免持续失败时反复重建
+    reportAudioDiag('decoder-error:' + msg.slice(0, 40), true);
     closeAudioDecoder();
+    stopAudioSources();
+    // WebCodecs 解码报错：优先切换到更稳的 MSE 兜底
+    if (startFallbackAudio('decoder-error')) {
+      a.useFallback = true;
+      a.supported = true;
+      a.mode = 'fallback';
+      updateSoundButton();
+      return;
+    }
+    const cfg = a.config;
+    if (!cfg || a.decoderFails > 5) { a.reason = 'decoder-failed'; updateSoundButton(); return; }
+    const dec = createWebCodecsDecoder(true) || createWebCodecsDecoder(false);
+    if (dec) { a.decoder = dec; a.supported = true; a.reason = ''; }
+    else { a.supported = false; a.reason = 'decoder-failed'; }
+    updateSoundButton();
+  }
+
+  // ---------------- MSE(WebM/Opus) 兜底播放 ----------------
+  // 手机 WebView/浏览器缺少 WebCodecs AudioDecoder 或解码失败时，把收到的 Opus 包现场封装成
+  // WebM 流喂给 <audio>（MediaSource），无需 WebCodecs 也能出声。
+  function ebmlId(hex) {
+    const out = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i * 2, 2), 16);
+    return out;
+  }
+  function ebmlSize(n) {
+    let len = 1;
+    while (len < 7 && n >= Math.pow(2, 7 * len) - 1) len++;
+    const out = new Uint8Array(len);
+    let v = n;
+    for (let i = len - 1; i >= 0; i--) { out[i] = v & 0xff; v = Math.floor(v / 256); }
+    out[0] |= (1 << (8 - len));
+    return out;
+  }
+  function concatBytes(list) {
+    let total = 0;
+    for (const x of list) total += x.length;
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const x of list) { out.set(x, off); off += x.length; }
+    return out;
+  }
+  function uintBytes(n) {
+    if (!(n > 0)) return new Uint8Array([0]);
+    const arr = [];
+    let v = n;
+    while (v > 0) { arr.unshift(v & 0xff); v = Math.floor(v / 256); }
+    return new Uint8Array(arr);
+  }
+  function ebmlElem(idHex, payload) {
+    const id = ebmlId(idHex);
+    const size = ebmlSize(payload.length);
+    const out = new Uint8Array(id.length + size.length + payload.length);
+    out.set(id, 0);
+    out.set(size, id.length);
+    out.set(payload, id.length + size.length);
+    return out;
+  }
+  function f64Bytes(v) {
+    const b = new ArrayBuffer(8);
+    new DataView(b).setFloat64(0, v, false);
+    return new Uint8Array(b);
+  }
+  function buildWebmHeader(opusHead) {
+    const enc = new TextEncoder();
+    const ebml = ebmlElem('1A45DFA3', concatBytes([
+      ebmlElem('4286', new Uint8Array([1])),
+      ebmlElem('42F7', new Uint8Array([1])),
+      ebmlElem('42F2', new Uint8Array([4])),
+      ebmlElem('42F3', new Uint8Array([8])),
+      ebmlElem('4282', enc.encode('webm')),
+      ebmlElem('4287', new Uint8Array([4])),
+      ebmlElem('4285', new Uint8Array([2])),
+    ]));
+    const info = ebmlElem('1549A966', concatBytes([
+      ebmlElem('2AD7B1', new Uint8Array([0x0F, 0x42, 0x40])), // TimecodeScale = 1ms
+      ebmlElem('4D80', enc.encode('FIREFLY')),
+      ebmlElem('5741', enc.encode('FIREFLY')),
+    ]));
+    const audio = ebmlElem('E1', concatBytes([
+      ebmlElem('B5', f64Bytes(48000)),
+      ebmlElem('9F', new Uint8Array([2])),
+    ]));
+    const track = ebmlElem('AE', concatBytes([
+      ebmlElem('D7', new Uint8Array([1])),
+      ebmlElem('73C5', new Uint8Array([1])),
+      ebmlElem('83', new Uint8Array([2])),
+      ebmlElem('86', enc.encode('A_OPUS')),
+      ebmlElem('63A2', opusHead), // CodecPrivate = OpusHead
+      ebmlElem('56AA', new Uint8Array([0x06, 0x33, 0x14, 0x00])), // CodecDelay 6.5ms
+      ebmlElem('56BB', new Uint8Array([0x04, 0xC4, 0xB4, 0x00])), // SeekPreRoll 80ms
+      audio,
+    ]));
+    const tracks = ebmlElem('1654AE6B', track);
+    // Segment：未知大小（与 MediaRecorder 输出一致的流式写法）
+    const segHdr = new Uint8Array([0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+    return concatBytes([ebml, segHdr, info, tracks]);
+  }
+  function buildWebmCluster(timecodeMs, opusPacket) {
+    const tc = ebmlElem('E7', uintBytes(timecodeMs));
+    const block = new Uint8Array(4 + opusPacket.length);
+    block[0] = 0x81; // TrackNumber 1 (vint)
+    block[1] = 0; block[2] = 0; // relative timecode = 0
+    block[3] = 0x80; // keyframe
+    block.set(opusPacket, 4);
+    return ebmlElem('1F43B675', concatBytes([tc, ebmlElem('A3', block)]));
+  }
+
+  function closeFallbackAudio() {
+    const a = state.audio;
+    const fb = a.fallback;
+    a.fallback = null;
+    a.fallbackActive = false;
+    if (!fb) return;
+    fb.closed = true;
+    try { if (fb.audioEl) { fb.audioEl.pause(); fb.audioEl.removeAttribute('src'); fb.audioEl.load(); fb.audioEl.remove(); } } catch (err) { /* ignore */ }
+    try { if (fb.url) URL.revokeObjectURL(fb.url); } catch (err) { /* ignore */ }
+  }
+
+  function startFallbackAudio(why) {
+    const a = state.audio;
+    if (a.fallback) { a.fallbackActive = true; return true; }
+    const MS = window.MediaSource || window.ManagedMediaSource;
+    const type = 'audio/webm; codecs="opus"';
+    if (!MS || typeof MS.isTypeSupported !== 'function' || !MS.isTypeSupported(type)) {
+      a.supported = false; a.reason = 'fallback-unsupported';
+      reportAudioDiag('fallback-unsupported:' + why, true);
+      return false;
+    }
+    const cfg = a.config || {};
+    let opusHead = null;
+    try { opusHead = cfg.description ? base64ToBytes(cfg.description) : null; } catch (err) { opusHead = null; }
+    if (!opusHead || opusHead.length < 19) {
+      a.supported = false; a.reason = 'fallback-no-opushead';
+      reportAudioDiag('fallback-no-opushead', true);
+      return false;
+    }
     try {
-      const dec = new AudioDecoder({
-        output: (data) => onAudioData(data),
-        error: (e) => { a.errors += 1; onAudioDecoderError(e); },
-      });
-      const conf = { codec: cfg.codec, sampleRate: cfg.sampleRate, numberOfChannels: cfg.channels };
-      if (cfg.description) conf.description = base64ToBytes(cfg.description);
-      dec.configure(conf);
-      a.decoder = dec;
-    } catch (e) { /* ignore */ }
+      const audioEl = new Audio();
+      audioEl.preload = 'auto';
+      audioEl.autoplay = true;
+      audioEl.playsInline = true;
+      audioEl.style.cssText = 'position:fixed;left:-10px;top:-10px;width:1px;height:1px;opacity:0;pointer-events:none';
+      document.body.appendChild(audioEl);
+      const ms = new MS();
+      const url = URL.createObjectURL(ms);
+      const fb = {
+        audioEl, mediaSource: ms, url, sourceBuffer: null, queue: [], retry: null, retryTries: 0,
+        closed: false, baseTsUs: null, lastMs: -1, packets: 0, appended: 0, appendErrors: 0,
+      };
+      fb.openHandler = () => {
+        if (fb.closed) return;
+        try {
+          const sb = ms.addSourceBuffer(type);
+          fb.sourceBuffer = sb;
+          sb.addEventListener('updateend', () => { if (fb.closed) return; pumpFallback(fb); trimFallback(fb); });
+          sb.addEventListener('error', () => { fb.appendErrors += 1; reportAudioDiag('fallback-sb-error', true); });
+          pumpFallback(fb);
+        } catch (err) {
+          fb.appendErrors += 1;
+          reportAudioDiag('fallback-sb-add-failed', true);
+        }
+      };
+      ms.addEventListener('sourceopen', fb.openHandler);
+      audioEl.src = url;
+      audioEl.muted = !!a.muted;
+      audioEl.volume = a.muted ? 0 : 1;
+      audioEl.load();
+      try { const pr = audioEl.play(); if (pr && pr.catch) pr.catch(() => {}); } catch (err) { /* ignore */ }
+      a.fallback = fb;
+      a.fallbackActive = true;
+      a.supported = true;
+      a.reason = '';
+      a.mode = 'fallback';
+      fb.queue.push(buildWebmHeader(opusHead));
+      reportAudioDiag('fallback-start:' + why, true);
+      return true;
+    } catch (err) {
+      a.supported = false; a.reason = 'fallback-failed';
+      reportAudioDiag('fallback-failed:' + String((err && err.message) || err).slice(0, 40), true);
+      return false;
+    }
+  }
+
+  function pumpFallback(fb) {
+    if (!fb || fb.closed) return;
+    const sb = fb.sourceBuffer;
+    const ms = fb.mediaSource;
+    if (!sb || sb.updating || ms.readyState !== 'open') return;
+    if (fb.retry) {
+      const data = fb.retry;
+      fb.retry = null;
+      try { sb.appendBuffer(data); return; }
+      catch (err) {
+        fb.appendErrors += 1;
+        if (fb.retryTries < 3) { fb.retry = data; fb.retryTries += 1; }
+        return;
+      }
+    }
+    if (!fb.queue.length) return;
+    const data = fb.queue.length === 1 ? fb.queue[0] : concatBytes(fb.queue);
+    fb.queue.length = 0;
+    try {
+      sb.appendBuffer(data);
+      fb.retryTries = 0;
+      fb.appended += 1;
+    } catch (err) {
+      fb.appendErrors += 1;
+      fb.retry = data;
+      const ct = fb.audioEl.currentTime || 0;
+      try {
+        if (ct > 0.5 && ms.readyState === 'open') sb.remove(0, ct - 0.5);
+        else fb.retryTries = 3;
+      } catch (e2) { fb.retryTries = 3; }
+      reportAudioDiag('fallback-append-error:' + String((err && err.name) || err).slice(0, 30), true);
+    }
+  }
+
+  function trimFallback(fb) {
+    if (!fb || fb.closed || fb.retry) return;
+    const el = fb.audioEl, sb = fb.sourceBuffer, ms = fb.mediaSource;
+    if (!el || !sb || sb.updating || ms.readyState !== 'open') return;
+    try {
+      const ct = el.currentTime || 0;
+      const b = sb.buffered;
+      if (!b.length) return;
+      const start = b.start(0);
+      const end = b.end(b.length - 1);
+      // 延迟超过 0.45s 时跳到实时边缘（保留 0.12s 缓冲），避免声音越来越慢
+      if (end - ct > 0.45) el.currentTime = Math.max(start, end - 0.12);
+      const cut = ct - 1.0;
+      if (cut > start + 2 && end - cut > 0.5) sb.remove(start, cut);
+    } catch (err) { /* ignore */ }
+  }
+
+  function appendFallbackPacket(tsUs, payload) {
+    const fb = state.audio.fallback;
+    if (!fb || fb.closed) return;
+    let ms;
+    if (tsUs > 1e14) {
+      if (fb.baseTsUs == null) fb.baseTsUs = tsUs;
+      ms = Math.round((tsUs - fb.baseTsUs) / 1000);
+    } else if (fb.lastMs < 0) {
+      ms = 0;
+    } else {
+      ms = fb.lastMs + 20;
+    }
+    if (fb.lastMs >= 0 && (ms <= fb.lastMs || ms - fb.lastMs > 2000)) ms = fb.lastMs + 20;
+    fb.lastMs = ms;
+    fb.packets += 1;
+    // SourceBuffer 长时间堵塞时丢弃旧包，只保留最近约 0.5 秒
+    if (fb.queue.length > 40) fb.queue.splice(0, fb.queue.length - 25);
+    fb.queue.push(buildWebmCluster(ms, payload));
+    pumpFallback(fb);
   }
 
   function onAudioData(audioData) {
@@ -1706,8 +2163,34 @@
       const lat = Math.round((nowEpochUs() - tsUs + state.clockOffsetUs) / 1000);
       if (lat >= -100 && lat < 5000) a.lat = a.lat == null ? lat : Math.round(a.lat * 0.8 + lat * 0.2);
     }
+    // 收到声音包但 AudioContext 被浏览器挂起（移动端自动播放策略）：提示点击画面解锁并重试恢复
+    if (a.ctx && a.ctx.state === 'suspended' && Date.now() - (a.lastResumeTryAt || 0) > 1000) {
+      a.lastResumeTryAt = Date.now();
+      a.reason = 'ctx-suspended';
+      try { a.ctx.resume().catch(() => {}); } catch (err) { /* ignore */ }
+      audioHintOnce('ctx-suspended', '浏览器暂停了声音，点一下画面即可开启声音');
+      updateSoundButton();
+      updateHudStats();
+    }
+    // WebCodecs 已配置但持续没有任何解码输出（手机 WebView 兼容问题）：自动切到 MSE 兜底
+    if (!a.useFallback && a.decoder && a.decoder.state === 'configured' && a.packets >= 80 && a.decoded === 0) {
+      a.useFallback = true;
+      closeAudioDecoder();
+      stopAudioSources();
+      if (startFallbackAudio('decoder-no-output')) a.mode = 'fallback';
+    }
+    // 兜底播放：直接封装 Opus 包到 WebM/MSE，不依赖 WebCodecs
+    if (a.fallback) {
+      appendFallbackPacket(tsUs, new Uint8Array(ab, 9));
+      reportAudioDiag('', false);
+      return;
+    }
     const dec = a.decoder;
-    if (!dec || dec.state !== 'configured') return;
+    if (!dec || dec.state !== 'configured') {
+      if (a.available && !a.supported) audioHintOnce('unsupported', '当前浏览器不支持声音解码，可尝试更新系统 WebView 或使用 Chrome 浏览器');
+      reportAudioDiag('', false);
+      return;
+    }
     if (dec.decodeQueueSize > 24) { a.drops += 1; return; }
     try {
       dec.decode(new EncodedAudioChunk({
@@ -1718,7 +2201,9 @@
       }));
     } catch (err) {
       a.errors += 1;
+      reportAudioDiag('decode-throw', true);
     }
+    reportAudioDiag('', false);
   }
 
   // ---------------- 连接 ----------------
@@ -2971,12 +3456,11 @@
     if (!el) return;
     el.addEventListener('click', (e) => { e.stopPropagation(); toggleAudioMuted(); });
   });
-  // 播放页内任意点击/触摸都尝试恢复被浏览器挂起的 AudioContext（移动端自动播放策略）
-  document.addEventListener('pointerdown', () => {
-    if (state.view === 'player' && state.audio.ctx && state.audio.ctx.state === 'suspended') {
-      try { state.audio.ctx.resume().catch(() => {}); } catch (err) { /* ignore */ }
-    }
-  }, true);
+  if (els.btnAudioCompat) {
+    els.btnAudioCompat.addEventListener('click', (e) => { e.stopPropagation(); toggleAudioCompat(); });
+  }
+  // 播放页内任意点击/触摸都尝试恢复被浏览器挂起的 AudioContext，并唤醒兜底 <audio>
+  bindAudioUnlock();
   els.desktopAuthCancel.addEventListener('click', closeDesktopAuth);
   els.desktopAuthSubmit.addEventListener('click', submitDesktopAuth);
   els.desktopToken.addEventListener('keydown', (e) => {
