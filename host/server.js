@@ -463,6 +463,43 @@ function localInterfaceAddrs() {
   return set;
 }
 
+/** 私有局域网 IPv4（192.168/16、10/8、172.16/12），排除 Tailscale 100.64/10 与链路本地 */
+function isPrivateLanIPv4(ip) {
+  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(String(ip || ''));
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  if (a === 192 && b === 168) return true;
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  return false;
+}
+
+// 虚拟网卡/隧道通常指向 Hyper-V/WSL/虚拟机，手机无法通过它们访问主机
+const LAN_VIRTUAL_IF_RE = /tailscale|vethernet|hyper-v|wsl|vmware|virtualbox|vbox|docker|loopback|bluetooth|zerotier|radmin|hamachi|npcap|isatap|teredo|^tun|^tap/i;
+
+/** 内网直连入口：本机所有私有 IPv4 对应的 HTTPS 直连地址（手机与主机在同一 Wi-Fi 时使用，不经过 Tailscale） */
+function lanDirectUrls() {
+  const port = Number(directHttpsPort || config.httpsPort || 9443);
+  if (!directHttpsPort) return [];
+  const list = [];
+  try {
+    const ifs = os.networkInterfaces();
+    for (const name of Object.keys(ifs)) {
+      if (LAN_VIRTUAL_IF_RE.test(name)) continue;
+      for (const a of ifs[name] || []) {
+        if (!a || a.internal) continue;
+        if (a.family !== 'IPv4' && a.family !== 4) continue;
+        const ip = String(a.address || '').split('%')[0];
+        if (!isPrivateLanIPv4(ip)) continue;
+        const url = `https://${ip}:${port}/`;
+        if (!list.includes(url)) list.push(url);
+      }
+    }
+  } catch (_) { /* ignore */ }
+  return list;
+}
+
 function isLocal(req) {
   const peer = normAddr(req.socket && req.socket.remoteAddress);
   let client = peer;
@@ -958,6 +995,8 @@ async function handleRequest(req, res) {
       desktopAuthPassword: !!(config.desktopAuth && config.desktopAuth.password),
       local: localReq,
       httpsUrl: tailscaleHttpsUrl(),
+      // 内网直连地址（同一局域网时可不经过 Tailscale 直接连接）
+      lanUrls: lanDirectUrls(),
       wt: wtInfo.enabled ? { host: wtInfo.host, port: wtInfo.port, datagrams: inputFlags().datagram } : null,
       directHttpsPort,
       input: inputFlags(),

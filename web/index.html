@@ -203,6 +203,24 @@
         </div>
 
         <div class="setting-group">
+          <div class="setting-label"><span>连接方式</span><span class="setting-hint" id="connModeHint">自动选择线路</span></div>
+          <div class="keymode-grid" id="connModeOpts">
+            <button class="keymode-card active" data-cmode="auto" type="button">
+              <span class="keymode-name">自动</span>
+              <span class="keymode-desc">同一内网时优先直连，否则走 Tailscale</span>
+            </button>
+            <button class="keymode-card" data-cmode="lan" type="button">
+              <span class="keymode-name">内网直连</span>
+              <span class="keymode-desc">同一 Wi-Fi 下局域网直连主机，不经过 Tailscale</span>
+            </button>
+            <button class="keymode-card" data-cmode="ts" type="button">
+              <span class="keymode-name">Tailscale</span>
+              <span class="keymode-desc">始终通过 Tailscale 组网连接</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="setting-group">
           <div class="setting-label"><span>快捷操作</span><span class="setting-hint">远程控制常用功能</span></div>
           <div class="settings-actions">
             <button class="hud-btn" id="btnLockMouse" title="锁定鼠标（适合 3D 转动视角）">锁鼠标</button>

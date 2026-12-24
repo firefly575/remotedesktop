@@ -27,7 +27,7 @@
 
 - 发布页：[Releases · v1.0.0](https://github.com/firefly575/remotedesktop/releases/tag/v1.0.0)
 - 校验值（SHA-256）：
-  - `FIREFLY.apk`：`2BE953AC435779874862931B823F957D41875FEB88294E8A3DA4F940460C51B3`
+  - `FIREFLY.apk`：`67A02BEF308F4F679EA36A82CE3EE768448D658B6E658C9371BABACBAEF22669`
   - `FIREFLY-PC-Player-1.0.0.exe`：`3B5F48F2212E170EC2246FA1EA27BB8E11D29341AF18138E4DBE524B7CCC971C`
 - 安装包未做商业代码签名，Windows SmartScreen / Android 可能提示「未知来源」，请确认来源为官方 Release 后再继续。
 
@@ -425,7 +425,9 @@ D:\Games\MyGame\MyGame.exe
 http://<主机局域网IP>:8765/
 ```
 
-例如 `http://192.168.1.10:8765/`。
+例如 `http://192.168.1.10:8765/`。页面会自动跳到该 IP 的 HTTPS 直连端口（9443，自签证书），不经过 Tailscale。
+
+**内网优先自动切换**：通过 Tailscale 域名打开玩家端时，服务端会在 `/api/ping` 下发本机局域网地址（`lanUrls`）。玩家端探测到内网可达后会自动切到 `https://<主机局域网IP>:9443/` 直连（设置面板「连接方式」显示「当前：内网直连」），离开同一 Wi-Fi 时自动回退到 Tailscale。也可以在设置 → 连接方式里手动选择「自动 / 内网直连 / Tailscale」。Android 客户端已允许私有地址的自签证书，其它域名仍严格校验证书。
 
 ### Tailscale（推荐远程使用）
 

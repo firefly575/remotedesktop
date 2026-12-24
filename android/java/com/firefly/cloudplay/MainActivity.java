@@ -1,15 +1,19 @@
 package com.firefly.cloudplay;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.net.Uri;
+import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.view.View;
 import android.view.ViewGroup;
@@ -18,6 +22,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
+import android.webkit.SslErrorHandler;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -26,6 +31,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
@@ -36,8 +42,13 @@ import android.widget.Toast;
 public class MainActivity extends Activity {
     // 默认占位地址：首次使用请在 App 内填写自己的主机地址（HTTPS 安全上下文才启用 WebCodecs）
     private static final String DEFAULT_URL = "https://127.0.0.1:9443/";
+    private static final String PREFS = "firefly";
+    private static final String KEY_SERVER_URL = "server_url";
     private static final int REQ_FILE = 1001;
     private static final int BG_COLOR = 0xFF070B16;
+
+    private SharedPreferences prefs;
+    private String currentUrl = "";
 
     private WebView webView;
     private FrameLayout root;
@@ -100,6 +111,10 @@ public class MainActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String scheme = uri == null ? "" : String.valueOf(uri.getScheme());
+                if ("firefly".equals(scheme)) {
+                    showSetupDialog();
+                    return true;
+                }
                 if ("http".equals(scheme) || "https".equals(scheme)) return false;
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, uri));
@@ -108,8 +123,33 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                // 内网直连使用主机自签 HTTPS 证书（192.168/10/172.16-31 私有地址），允许继续；
+                // 其它域名仍然严格校验证书。
+                String url = error != null && error.getUrl() != null ? error.getUrl() : "";
+                String host = "";
+                try { host = Uri.parse(url).getHost(); } catch (Exception ignored) { }
+                if (isPrivateHost(host) || isPrivateHost(hostOf(currentUrl))) {
+                    handler.proceed();
+                    return;
+                }
+                handler.cancel();
+                if (url.startsWith("http")) currentUrl = url;
+                showErrorPage("证书校验失败：" + url);
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) currentUrl = url;
+            }
+
+            @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request != null && request.isForMainFrame()) {
+                    try {
+                        String failUrl = request.getUrl() == null ? "" : request.getUrl().toString();
+                        if (failUrl.startsWith("http")) currentUrl = failUrl;
+                    } catch (Exception ignored) { }
                     CharSequence desc = error == null ? "" : error.getDescription();
                     showErrorPage(desc == null ? "" : desc.toString());
                 }
@@ -181,14 +221,95 @@ public class MainActivity extends Activity {
             }
         });
 
-        String url = DEFAULT_URL;
+        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String url = "";
         try {
             if (getIntent() != null && getIntent().getStringExtra("url") != null) {
                 String custom = getIntent().getStringExtra("url");
                 if (custom.startsWith("http://") || custom.startsWith("https://")) url = custom;
             }
         } catch (Exception ignored) { }
-        webView.loadUrl(url);
+        if (url.isEmpty()) {
+            try { url = prefs.getString(KEY_SERVER_URL, ""); } catch (Exception ignored) { url = ""; }
+        }
+        if (url == null || url.isEmpty()) url = DEFAULT_URL;
+        if (isSetupPlaceholder(url)) {
+            // 首次安装（还没有保存过主机地址）：直接弹框让用户填主机地址
+            currentUrl = url;
+            showSetupDialog();
+        } else {
+            loadServerUrl(url);
+        }
+    }
+
+    private static String hostOf(String url) {
+        if (url == null) return "";
+        try { String h = Uri.parse(url).getHost(); return h == null ? "" : h; } catch (Exception ignored) { return ""; }
+    }
+
+    private static boolean isSetupPlaceholder(String url) {
+        if (url == null) return true;
+        String h = hostOf(url);
+        return h.isEmpty() || h.equals("127.0.0.1") || h.equalsIgnoreCase("localhost");
+    }
+
+    /** 私有/本机地址（内网直连用自签 HTTPS 证书，允许 WebView 继续加载） */
+    private static boolean isPrivateHost(String host) {
+        if (host == null) return false;
+        String h = host.toLowerCase();
+        if (h.equals("localhost") || h.equals("127.0.0.1") || h.equals("::1")) return true;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("^(\\d+)\\.(\\d+)\\.(\\d+)\\.(\\d+)$").matcher(h);
+        if (!m.matches()) return false;
+        int a = Integer.parseInt(m.group(1));
+        int b = Integer.parseInt(m.group(2));
+        return (a == 192 && b == 168) || a == 10 || (a == 172 && b >= 16 && b <= 31);
+    }
+
+    private static String normalizeServerUrl(String raw) {
+        String u = raw == null ? "" : raw.trim();
+        if (u.isEmpty()) return "";
+        if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://" + u;
+        try {
+            Uri uri = Uri.parse(u);
+            String host = uri.getHost();
+            if ("https".equals(uri.getScheme()) && host != null
+                    && host.matches("\\d+\\.\\d+\\.\\d+\\.\\d+") && uri.getPort() < 0) {
+                u = u.replaceFirst("^(https://[^/]+)", "$1:9443");
+            }
+        } catch (Exception ignored) { }
+        if (!u.endsWith("/")) u = u + "/";
+        return u;
+    }
+
+    private void loadServerUrl(String raw) {
+        String url = normalizeServerUrl(raw);
+        if (url.isEmpty()) return;
+        currentUrl = url;
+        try { prefs.edit().putString(KEY_SERVER_URL, url).apply(); } catch (Exception ignored) { }
+        if (webView != null) webView.loadUrl(url);
+    }
+
+    private void showSetupDialog() {
+        final EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        input.setHint("https://192.168.x.x:9443/ 或 https://xxx.ts.net/");
+        String cur = "";
+        try { cur = prefs == null ? "" : prefs.getString(KEY_SERVER_URL, ""); } catch (Exception ignored) { }
+        if (cur.isEmpty() && !isSetupPlaceholder(currentUrl)) cur = currentUrl;
+        input.setText(cur);
+        new AlertDialog.Builder(this)
+                .setTitle("设置主机地址")
+                .setMessage("填写主机端地址：同一 Wi-Fi 下填内网地址 https://192.168.x.x:9443/；外网用 Tailscale 的 https://xxx.ts.net/")
+                .setView(input)
+                .setPositiveButton("保存并连接", (d, w) -> {
+                    String u = normalizeServerUrl(input.getText() == null ? "" : input.getText().toString());
+                    if (u.isEmpty()) { showSetupDialog(); return; }
+                    loadServerUrl(u);
+                })
+                .setNegativeButton("取消", null)
+                .setCancelable(true)
+                .show();
     }
 
     /**
@@ -310,14 +431,17 @@ public class MainActivity extends Activity {
     }
 
     private void showErrorPage(String desc) {
+        String target = currentUrl != null && !currentUrl.isEmpty() ? currentUrl : DEFAULT_URL;
         String html = "<!doctype html><html><head><meta charset='utf-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
                 + "<style>body{background:#070b16;color:#e8edff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center}"
                 + "div{max-width:82vw}p{color:#9aa8cc;font-size:14px;line-height:1.7;word-break:break-all}"
-                + "a{display:inline-block;margin-top:18px;padding:12px 30px;border-radius:12px;background:#6d8bff;color:#fff;text-decoration:none;font-weight:700}</style></head><body><div>"
-                + "<h2>无法连接主机</h2><p>" + TextUtils.htmlEncode(DEFAULT_URL) + "<br>"
-                + TextUtils.htmlEncode(desc) + "<br>请确认手机已连接 Tailscale，且主机上的云游戏服务端正在运行。</p>"
-                + "<a href='" + DEFAULT_URL + "'>重新连接</a></div></body></html>";
+                + "a{display:inline-block;margin:18px 6px 0;padding:12px 26px;border-radius:12px;background:#6d8bff;color:#fff;text-decoration:none;font-weight:700}"
+                + "a.ghost{background:#1a2440;color:#cbd6ff}</style></head><body><div>"
+                + "<h2>无法连接主机</h2><p>" + TextUtils.htmlEncode(target) + "<br>"
+                + TextUtils.htmlEncode(desc) + "<br>请确认手机与主机在同一 Wi-Fi（内网直连）或已连接 Tailscale，且主机上的云游戏服务端正在运行。</p>"
+                + "<a href='" + target + "'>重新连接</a>"
+                + "<a class='ghost' href='firefly://setup'>修改主机地址</a></div></body></html>";
         webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
     }
 

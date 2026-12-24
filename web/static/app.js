@@ -20,6 +20,7 @@
     btnHomeStream: $('btnHomeStream'),
     btnSettings: $('btnSettings'), settingsModal: $('settingsModal'), btnSettingsClose: $('btnSettingsClose'),
     keyModeOpts: $('keyModeOpts'),
+    connModeOpts: $('connModeOpts'), connModeHint: $('connModeHint'),
     launchTargetOpts: $('launchTargetOpts'), launchTargetHint: $('launchTargetHint'),
     desktopTargetOpts: $('desktopTargetOpts'),
     btnLockMouse: $('btnLockMouse'), btnRightMode: $('btnRightMode'),
@@ -52,6 +53,19 @@
     view: 'home',
     key: localStorage.getItem('cp_access_key') || '',
     authRequired: false,
+    // 连接线路：auto=内网优先自动切换；lan=强制内网直连；ts=始终 Tailscale
+    // 内网直连与 Tailscale 是不同源（origin），localStorage 不互通：切换时通过 ?conn= 参数带过去并落地
+    connMode: (() => {
+      let fromUrl = '';
+      try { fromUrl = new URLSearchParams(location.search).get('conn') || ''; } catch (err) { fromUrl = ''; }
+      if (fromUrl === 'auto' || fromUrl === 'lan' || fromUrl === 'ts') {
+        try { localStorage.setItem('cp_conn_mode', fromUrl); } catch (err) { /* ignore */ }
+        return fromUrl;
+      }
+      const v = localStorage.getItem('cp_conn_mode');
+      return v === 'lan' || v === 'ts' ? v : 'auto';
+    })(),
+    lanUrls: [], lanSwitchTried: false,
     keyModalOpen: false,
     secureUrl: '',
     directHttpsPort: 0,
@@ -180,6 +194,95 @@
     const port = state.directHttpsPort || 9443;
     return `https://${location.hostname}:${port}${location.pathname || '/'}`;
   }
+  function isLanHost() {
+    const h = location.hostname || '';
+    const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
+    if (!m) return false;
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    return (a === 192 && b === 168) || a === 10 || (a === 172 && b >= 16 && b <= 31);
+  }
+  function directLabel() {
+    if (isLanHost()) return '内网直连';
+    return isDirectHost() ? 'IPv6 直连' : 'Tailscale';
+  }
+
+  // ---------------- 内网（局域网）直连 ----------------
+  // 双端在同一 Wi-Fi 时，主机在 /api/ping 下发局域网 HTTPS 地址（自签证书 9443，手机 WebView 已允许私有地址自签）。
+  // 默认「自动」：走 Tailscale 时探测内网地址，通了就自动切换；探测失败进入冷却，避免反复试。
+  const LAN_FAIL_COOLDOWN_MS = 5 * 60 * 1000;
+  function clearLanCooldown() {
+    try { localStorage.removeItem('cp_lan_fail_until'); } catch (_) { /* ignore */ }
+  }
+  function lanCooldownUntil() {
+    try { return Number(localStorage.getItem('cp_lan_fail_until') || 0) || 0; } catch (_) { return 0; }
+  }
+  function tsHomeUrl(ping) {
+    const u = (ping && ping.httpsUrl) || state.secureUrl || '';
+    if (u) return u;
+    if (!isDirectHost()) return location.origin + '/';
+    try { return localStorage.getItem('cp_ts_url') || ''; } catch (_) { return ''; }
+  }
+  function saveTsUrl(url) {
+    if (!url) return;
+    try { localStorage.setItem('cp_ts_url', url); } catch (_) { /* ignore */ }
+  }
+  // 跨源切换线路时把连接方式通过 ?conn= 带过去（localStorage 按域名隔离）
+  function withConnParam(url, mode) {
+    if (!url) return url;
+    try {
+      const u = new URL(url, location.href);
+      u.searchParams.set('conn', mode || state.connMode || 'auto');
+      return u.toString();
+    } catch (_) {
+      return url;
+    }
+  }
+  async function probeUrl(url, timeoutMs) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => { try { ctrl.abort(); } catch (_) { /* ignore */ } }, timeoutMs || 1200);
+    try {
+      const target = /\/$/.test(url) ? url + 'api/ping' : url;
+      await fetch(target, { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal });
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  function updateConnModeUI() {
+    if (els.connModeOpts) {
+      els.connModeOpts.querySelectorAll('.keymode-card').forEach((c) => {
+        c.classList.toggle('active', c.dataset.cmode === state.connMode);
+      });
+    }
+    if (els.connModeHint) {
+      if (isLanHost()) els.connModeHint.textContent = `当前：内网直连 ${location.hostname}`;
+      else if (isDirectHost()) els.connModeHint.textContent = '当前：直连主机';
+      else if (state.lanUrls && state.lanUrls.length) els.connModeHint.textContent = '当前：Tailscale（已发现内网地址）';
+      else els.connModeHint.textContent = '当前：Tailscale';
+    }
+  }
+  async function maybeAutoSwitchLan(ping) {
+    if (isDirectHost()) return false;
+    const lan = Array.isArray(ping.lanUrls) ? ping.lanUrls.filter(Boolean) : [];
+    state.lanUrls = lan;
+    if (!lan.length) return false;
+    if (state.connMode === 'ts') return false;
+    if (state.connMode === 'auto' && Date.now() < lanCooldownUntil()) return false;
+    if (state.lanSwitchTried) return false;
+    state.lanSwitchTried = true;
+    saveTsUrl(tsHomeUrl(ping));
+    for (const url of lan) {
+      if (await probeUrl(url, 1200)) {
+        location.replace(withConnParam(url, state.connMode));
+        return true;
+      }
+    }
+    try { localStorage.setItem('cp_lan_fail_until', String(Date.now() + LAN_FAIL_COOLDOWN_MS)); } catch (_) { /* ignore */ }
+    return false;
+  }
 
   // 手机浏览器只有在 HTTPS 安全上下文中才会提供 WebCodecs（VideoDecoder）
   function securePlayerUrl() {
@@ -214,7 +317,7 @@
     try {
       res = await fetch(path, Object.assign({}, opts, { headers }));
     } catch (err) {
-      throw new Error(isDirectHost() ? '无法连接到主机，请确认 IPv6 地址与服务端在线' : '无法连接到主机，请确认 Tailscale 与服务端在线');
+      throw new Error(isDirectHost() ? '无法连接到主机，请确认主机地址与服务端在线' : '无法连接到主机，请确认 Tailscale 与服务端在线');
     }
     if (res.status === 401) {
       showKeyModal();
@@ -353,10 +456,19 @@
         location.replace(ping.httpsUrl);
         return;
       }
+      state.lanUrls = Array.isArray(ping.lanUrls) ? ping.lanUrls : [];
+      if (isLanHost()) clearLanCooldown();
+      if (!isDirectHost()) {
+        const switched = await maybeAutoSwitchLan(ping);
+        updateConnModeUI();
+        if (switched) return;
+      } else {
+        updateConnModeUI();
+      }
       setHostPill('ok', '主机在线');
     } catch (err) {
       setHostPill('bad', '主机不可达');
-      if (showError) showHomeToast(isDirectHost() ? '无法连接到主机，请确认 IPv6 地址与服务端在线' : '无法连接到主机，请确认 Tailscale 在线');
+      if (showError) showHomeToast(isDirectHost() ? '无法连接到主机，请确认主机地址与服务端在线' : '无法连接到主机，请确认 Tailscale 在线');
       return;
     }
     if (state.authRequired && !state.key) {
@@ -726,7 +838,7 @@
         return;
       }
     } else {
-      setOverlay('正在连接主机…', isDirectHost() ? 'IPv6 直连主机（不经过 Tailscale）' : '通过 Tailscale 建立低延迟串流', true, false);
+      setOverlay('正在连接主机…', isDirectHost() ? `${directLabel()}主机（不经过 Tailscale）` : '通过 Tailscale 建立低延迟串流', true, false);
     }
     state.busy = false;
     connectStream();
@@ -1195,7 +1307,7 @@
       }, delay);
     } else {
       state.reconnectScheduled = false;
-      setOverlay('无法连接到主机', isDirectHost() ? '请确认主机端服务正在运行、IPv6 地址正确，然后点击重试。' : '请确认主机端服务正在运行、Tailscale 在线，然后点击重试。', false, true);
+      setOverlay('无法连接到主机', isDirectHost() ? '请确认主机端服务正在运行、主机地址正确，然后点击重试。' : '请确认主机端服务正在运行、Tailscale 在线，然后点击重试。', false, true);
     }
   }
 
@@ -1799,9 +1911,9 @@
     state.decoderFailCount = 0;
     const mySeq = ++state.connSeq;
     if (state.currentMode === 'desktop') {
-      setOverlay('正在连接主机桌面…', isDirectHost() ? 'IPv6 直连主机桌面（不经过 Tailscale）' : '仅串流主机当前屏幕，不会启动任何程序', true, false);
+      setOverlay('正在连接主机桌面…', isDirectHost() ? `${directLabel()}主机桌面（不经过 Tailscale）` : '仅串流主机当前屏幕，不会启动任何程序', true, false);
     } else {
-      setOverlay('正在连接主机…', isDirectHost() ? 'IPv6 直连主机（不经过 Tailscale）' : '通过 Tailscale 建立低延迟串流', true, false);
+      setOverlay('正在连接主机…', isDirectHost() ? `${directLabel()}主机（不经过 Tailscale）` : '通过 Tailscale 建立低延迟串流', true, false);
     }
     els.hudStats.textContent = '正在建立串流…';
     applyPlayerModeChrome();
@@ -1969,7 +2081,7 @@
     clearTimeout(state.watchdog);
     state.watchdog = setTimeout(() => {
       if (state.view === 'player' && !state.videoStarted && !state.exitIntent) {
-        setOverlay('连接超时', isDirectHost() ? '请确认主机端服务正在运行、IPv6 地址正确，然后点击重试。' : '请确认主机端服务正在运行、设备都在 Tailscale 在线，然后点击重试。', false, true);
+        setOverlay('连接超时', isDirectHost() ? '请确认主机端服务正在运行、主机地址正确，然后点击重试。' : '请确认主机端服务正在运行、设备都在 Tailscale 在线，然后点击重试。', false, true);
       }
     }, 14000);
 
@@ -2647,6 +2759,7 @@
   function openSettings() {
     if (state.settingsOpen) return;
     state.settingsOpen = true;
+    updateConnModeUI();
     els.settingsModal.hidden = false;
   }
   function closeSettings() {
@@ -2801,6 +2914,47 @@
     btn.addEventListener('pointercancel', release);
     btn.addEventListener('lostpointercapture', release);
     btn.addEventListener('contextmenu', (e) => e.preventDefault());
+  });
+
+  // ---------------- 连接方式：自动 / 内网直连 / Tailscale
+  els.connModeOpts.addEventListener('click', (e) => {
+    const card = e.target.closest('.keymode-card');
+    if (!card || card.disabled) return;
+    const mode = card.dataset.cmode;
+    if (mode !== 'auto' && mode !== 'lan' && mode !== 'ts') return;
+    state.connMode = mode;
+    try { localStorage.setItem('cp_conn_mode', mode); } catch (err) { /* ignore */ }
+    const lan = state.lanUrls || [];
+    if (mode === 'ts') {
+      updateConnModeUI();
+      if (isDirectHost()) {
+        const ts = tsHomeUrl(null);
+        if (ts) { saveTsUrl(ts); closeSettings(); location.replace(withConnParam(ts, 'ts')); return; }
+        showToast('未找到 Tailscale 地址，请确认主机 Tailscale 在线', 2800);
+      } else {
+        showToast('已切换为 Tailscale 连接', 2200);
+      }
+      return;
+    }
+    if (mode === 'lan') {
+      if (isLanHost()) { updateConnModeUI(); showToast('当前已是内网直连', 1800); return; }
+      if (!lan.length) { updateConnModeUI(); showToast('主机未检测到内网地址，请确认手机与主机在同一 Wi-Fi', 3000); return; }
+      clearLanCooldown();
+      saveTsUrl(tsHomeUrl(null));
+      updateConnModeUI();
+      closeSettings();
+      location.replace(withConnParam(lan[0], 'lan'));
+      return;
+    }
+    // auto
+    clearLanCooldown();
+    state.lanSwitchTried = false;
+    updateConnModeUI();
+    if (isDirectHost()) {
+      const ts = tsHomeUrl(null);
+      if (ts) { saveTsUrl(ts); closeSettings(); location.replace(withConnParam(ts, 'auto')); return; }
+    }
+    showToast('已切换为自动选择线路', 2000);
   });
 
   els.keyModeOpts.addEventListener('click', (e) => {
@@ -3140,6 +3294,7 @@
   // ============================================================ 启动
   initVirtualKeyboard();
   applyKeyModeUI();
+  updateConnModeUI();
   updateSoundButton();
   window.addEventListener('pagehide', () => {
     try {
