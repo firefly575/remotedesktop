@@ -23,3 +23,6 @@ _backup/
 
 # Local handover notes (may contain credentials)
 HANDOVER-*.md
+
+# Local build env (SDK/JDK paths, keystore password)
+android/build.local.env

@@ -4,16 +4,23 @@
 #       bash build_apk.sh --install  # 构建后通过 adb 安装到已连接手机
 set -euo pipefail
 
-SDK="${ANDROID_SDK:-D:/tools/android-sdk}"
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+
+# 本地环境路径（不提交到仓库）：在 android/build.local.env 中写入自己的
+#   ANDROID_SDK=...   JAVA_HOME=...   FIREFLY_KS_PASS=...
+if [ -f "$ROOT/build.local.env" ]; then
+  . "$ROOT/build.local.env"
+fi
+
+# 未配置时使用占位/默认路径，请按本机实际位置修改（或写进 build.local.env）
+SDK="${ANDROID_SDK:-C:/Android/Sdk}"
 BT="$SDK/build-tools/36.0.0"
 PLATFORM="$SDK/platforms/android-35/android.jar"
-JDK="C:/Program Files/Eclipse Adoptium/jdk-25.0.4.101-hotspot"
-[ -d "$JDK" ] || JDK="${JAVA_HOME:-}"
+JDK="${JAVA_HOME:-C:/Program Files/Java/jdk-17}"
 JAVA_BIN="$JDK/bin"
 ADB="$SDK/platform-tools/adb.exe"
-ROOT="$(cd "$(dirname "$0")" && pwd)"
 KS="$ROOT/firefly.keystore"
-KS_PASS="firefly123456"
+KS_PASS="${FIREFLY_KS_PASS:-change-this-signing-password}"
 
 cd "$ROOT"
 mkdir -p build/gen build/classes build/dex dist

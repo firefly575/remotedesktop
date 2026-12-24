@@ -32,7 +32,7 @@ const audio = require('./lib/audio');
 const audioEp = require('./lib/audioendpoint');
 
 const fsp = fs.promises;
-const DEFAULT_UPLOAD_DIR = 'G:/download';
+const DEFAULT_UPLOAD_DIR = path.join(os.homedir(), 'Downloads', 'CloudPlayUploads');
 
 const { log } = util;
 const VERSION = '2.0.0';
@@ -911,7 +911,7 @@ function adminState() {
 
 // ---------------------------------------------------------------- 文件传输（浏览电脑目录 / 下载 / 上传）
 
-/** 手机上传文件的保存目录：config.uploadDir 可覆盖，默认 G:\download */
+/** 手机上传文件的保存目录：config.uploadDir 可覆盖，默认 用户目录\Downloads\CloudPlayUploads */
 function uploadDir() {
   const configured = config && typeof config.uploadDir === 'string' ? config.uploadDir.trim() : '';
   return path.resolve(configured || DEFAULT_UPLOAD_DIR);

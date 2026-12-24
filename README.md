@@ -16,6 +16,27 @@
 
 ---
 
+## ⚠️ 本地部署必读（无法开箱即用）
+
+**本仓库已经做了脱敏处理：所有真实的主机 IP（局域网 IP、Tailscale IP、公网 IPv6）、Tailscale 域名、游戏安装目录、本机 SDK / JDK / 上传目录等文件路径、签名密码，都已替换成占位符或通用默认值。**
+
+因此：`git clone` 之后**不能直接启动使用**，必须按自己的环境重新填写以下内容：
+
+| 需要填写的位置 | 占位符 / 默认值 | 改成什么 |
+| --- | --- | --- |
+| 客户端首次启动（APK / EXE / 浏览器） | 不内置任何主机地址，默认 `http://127.0.0.1:8765/` | 实际的主机地址，例如 `http://192.168.x.x:8765/`、`http://100.x.y.z:8765/` 或 `https://xxx.ts.net/` |
+| `host/config.json` | 首次启动自动生成通用默认值 | `accessKey`（访问口令）、`desktopAuth.token/password`（控制电脑令牌/密码）、`uploadDir`（上传保存目录）、`wt.cert/key`（证书路径） |
+| `host/data/games.json` | 不提交到仓库（`.gitignore`） | 自己的游戏白名单：`exe` / `cwd` / `preExe` / `prePorts` 必须填**本机真实的绝对路径** |
+| `host/bin/ffmpeg.exe` | 不提交到仓库 | 自行放入支持 `gdigrab` + `libx264` 的 ffmpeg |
+| `host/certs/ts.crt` / `ts.key` | 不提交到仓库 | 用 `tailscale cert <你的设备名>.<tailnet>.ts.net` 生成后放入（不启用 WebTransport 可跳过） |
+| `host/certs/direct.crt` / `direct.key` | 不提交到仓库，首次启动用 openssl 自签生成 | 无需手动填；如需自定义证书路径改 `config.json` |
+| `android/build.local.env` | 不提交到仓库（脚本会读取） | 自己的 `ANDROID_SDK`、`JAVA_HOME`、`FIREFLY_KS_PASS`（签名密码）；不填则使用脚本里的占位路径 |
+| Tailscale / 路由器 | 不含任何真实 tailnet、IP、ACL | 自己 `tailscale up`、`tailscale serve` 并放行防火墙端口 |
+
+> 预构建的 `FIREFLY.apk` 与 `FIREFLY-PC-Player-1.0.0.exe` 同样**不含任何主机 IP、域名或本机目录**：它们只是客户端壳，安装后第一次打开会让你填写主机地址。
+
+---
+
 ## 客户端下载（预构建）
 
 不想自己打包的话，可以直接从 GitHub Release 下载现成的客户端：
@@ -67,7 +88,7 @@
 | 白名单 | 只有 `host/data/games.json` 中启用且存在的游戏才能被玩家启动 |
 | 虚拟屏 | 配合 MttVDD，把游戏放到虚拟显示器，主屏仍可正常使用 |
 | 音频 | Electron loopback 采集系统声音，Opus 转发，主机本地可静音 |
-| 文件传输 | 玩家可浏览主机盘符、下载文件、上传文件到 `G:/download`（可在 `config.json` 用 `uploadDir` 修改） |
+| 文件传输 | 玩家可浏览主机盘符、下载文件、上传文件到主机的上传目录（默认用户目录 `Downloads/CloudPlayUploads`，可在 `config.json` 用 `uploadDir` 修改） |
 | 输入 | 鼠标、键盘、手机虚拟键盘、文本粘贴、浏览器 Gamepad 手柄 |
 | UAC 协助 | 需要管理员权限的游戏弹 UAC 时，手机端也能看到并点击 |
 | 多端 | 浏览器、Android APK、Electron 桌面客户端 |
@@ -411,7 +432,7 @@ D:\Games\MyGame\MyGame.exe
 | `audio.wsPort` | 本机音频采集 WebSocket 端口；0 = 随机 |
 | `uac.remote` | 可选，`false` 关闭自动把 UAC 弹窗切到普通桌面 |
 | `httpsPort` | 可选，直连 HTTPS 端口，默认 9443 |
-| `uploadDir` | 可选，玩家上传文件的保存目录，默认 `G:/download` |
+| `uploadDir` | 可选，玩家上传文件的保存目录，默认 `<用户目录>/Downloads/CloudPlayUploads`；可改成任意绝对路径，例如 `D:/download` |
 
 ---
 
@@ -502,15 +523,23 @@ https://[<主机IPv6>]:9443/
 需要：
 
 - Android SDK（build-tools 36.0.0、platform android-35）
-- JDK 17+（脚本默认写了一个 JDK 25 路径，请按实际修改）
-- 修改脚本顶部的 `SDK`、`BT`、`PLATFORM`、`JDK` 变量
+- JDK 17+
+- 在 `android/build.local.env` 中填写本机路径（该文件已被 `.gitignore` 忽略，**不要提交**）：
+
+```bash
+ANDROID_SDK="D:/Android/Sdk"
+JAVA_HOME="C:/Program Files/Java/jdk-17"
+FIREFLY_KS_PASS="你自己的签名密码"
+```
+
+  不填时会退回脚本里的占位路径 `C:/Android/Sdk` 和 `C:/Program Files/Java/jdk-17`，需要按实际环境修改或写入上面的本地文件。
 
 ```bash
 bash android/build_apk.sh            # 只生成 dist/FIREFLY.apk
 bash android/build_apk.sh --install  # 构建并通过 adb 安装
 ```
 
-> `android/firefly.keystore` 未提交到仓库（已列入 `.gitignore`）；首次构建时脚本会自动生成。建议修改脚本里的默认签名密码。
+> `android/firefly.keystore` 未提交到仓库（已列入 `.gitignore`）；首次构建时脚本会用 `FIREFLY_KS_PASS` 自动生成。请务必把它改成一个自己的密码（默认值只是占位符）。
 
 ### Electron 桌面客户端
 
@@ -610,7 +639,7 @@ netstat -ano | findstr :8765
 1. **务必设置 `accessKey`**。留空时，任何能访问 8765 端口的人都可以：
    - 查看游戏白名单；
    - 浏览主机所有盘符、下载任意文件（`/api/fs/*`）；
-   - 上传文件到 `uploadDir`（默认 `G:/download`）。
+   - 上传文件到 `uploadDir`（默认 `<用户目录>/Downloads/CloudPlayUploads`）。
 2. **管理台只在本机开放**（`127.0.0.1`），不要把管理台反代到公网。
 3. **控制电脑令牌独立于访问口令**。密码留空时只校验令牌；建议设置一个不易猜的令牌。
 4. **不要直接把 8765 映射到公网**。优先使用 Tailscale、IPv6 防火墙白名单或反向代理 + 认证。

@@ -121,7 +121,7 @@
     desktopTarget: localStorage.getItem('cp_desktop_target') === 'virtual' ? 'virtual' : 'physical',
     virtualAvailable: true, displays: null,
     // 文件传输：浏览电脑目录下载 / 选择手机文件上传
-    uploadDir: 'G:\\download', uploading: false,
+    uploadDir: '下载目录', uploading: false,
     fileModalOpen: false, fileDir: '', fileParent: null, fileEntries: [],
     fileSelectedEntry: null, fileReqSeq: 0,
     // UAC 远程协助：主机弹出 UAC 时切整屏采集，手机可直接点击授权框
@@ -3219,7 +3219,7 @@
   els.fileDownloadBtn.addEventListener('click', downloadHostFile);
   els.fileModal.addEventListener('pointerdown', (e) => { if (e.target === els.fileModal) closeFileModal(); });
 
-  // ---------------- 上传手机文件 → 电脑 uploadDir（默认 G:\download）
+  // ---------------- 上传手机文件 → 电脑 uploadDir（默认 用户目录\Downloads\CloudPlayUploads）
   function uploadOneFile(file, onProgress) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
