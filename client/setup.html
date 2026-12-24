@@ -96,6 +96,7 @@
       display: flex;
       gap: 12px;
       margin-top: 24px;
+      flex-wrap: wrap;
     }
     button {
       flex: 1;
@@ -118,6 +119,12 @@
       color: var(--sub);
       border: 1px solid var(--line);
     }
+    .wake {
+      background: linear-gradient(135deg, #1f9d6b, #2bbd83);
+      color: #fff;
+      box-shadow: 0 8px 20px rgba(31, 157, 107, .3);
+    }
+    .wake:disabled { opacity: .6; cursor: default; }
     .status { font-size: 13px; margin-top: 14px; min-height: 18px; }
     .status.ok { color: var(--ok); }
     .status.bad { color: var(--bad); }
@@ -143,10 +150,12 @@
     </div>
 
     <div class="row">
+      <button class="wake" id="btnWake">开启主机</button>
       <button class="ghost" id="btnDefault">恢复默认</button>
       <button class="primary" id="btnSave">保存并连接</button>
     </div>
     <div class="status" id="status"></div>
+    <div class="tip" id="wolTip"></div>
   </div>
 
   <script>
@@ -156,6 +165,7 @@
     let defaultUrl = 'http://127.0.0.1:8765/';
 
     // 读取当前配置 + 可能的错误提示
+    let wakeTimer = null;
     (async () => {
       const cfg = await window.cloudplay.getConfig();
       defaultUrl = cfg.defaultUrl || defaultUrl;
@@ -166,6 +176,10 @@
         $('hint').textContent = hint;
         $('hint').classList.add('show');
       }
+      const wol = cfg.wol || {};
+      $('wolTip').textContent = wol.mac
+        ? ('已缓存主机网卡 ' + wol.mac + '：主机已关机时点「开启主机」从本机局域网发送唤醒包（需与主机同一局域网，且已开启 BIOS/网卡 Wake-on-LAN）。')
+        : '尚未缓存主机网卡信息：请先成功连接一次主机，并在「设置 → 远程开机」保存配置，之后即可在此处「开启主机」。';
     })();
 
     function setStatus(cls, text) {
@@ -176,6 +190,32 @@
     $('btnDefault').addEventListener('click', () => {
       input.value = defaultUrl;
       setStatus('', '');
+    });
+
+    $('btnWake').addEventListener('click', async () => {
+      const btn = $('btnWake');
+      btn.disabled = true;
+      const old = btn.textContent;
+      btn.textContent = '正在发送…';
+      setStatus('', '');
+      try {
+        const r = await window.cloudplay.wakeHost();
+        if (r && r.ok) {
+          const targets = Array.isArray(r.targets) && r.targets.length ? r.targets.join('、') : '局域网广播';
+          setStatus('ok', `已发送唤醒包（${targets}，共 ${r.packets || 1} 个），等待主机开机后自动重连…`);
+          clearTimeout(wakeTimer);
+          wakeTimer = setTimeout(() => {
+            try { window.cloudplay.reconnect(); } catch (err) { /* ignore */ }
+          }, 25000);
+        } else {
+          setStatus('bad', '开启主机失败：' + ((r && r.error) || '未知错误'));
+        }
+      } catch (err) {
+        setStatus('bad', '开启主机失败：' + (err && err.message || err));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = old;
+      }
     });
 
     $('btnSave').addEventListener('click', async () => {

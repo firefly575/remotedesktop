@@ -15,7 +15,7 @@ const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
 const zlib = require('zlib');
-const { spawn, execFileSync } = require('child_process');
+const { spawn, execFile, execFileSync } = require('child_process');
 const { WebSocketServer } = require('ws');
 const QRCode = require('qrcode');
 
@@ -320,6 +320,74 @@ function terminalPublicInfo() {
 
 function wolPublicInfo() {
   return wol.publicInfo((config && config.wol) || {});
+}
+
+// ---------------------------------------------------------------- 桌面窗口管理（玩家端设置页：主屏/虚拟屏窗口列表、移动窗口、结束软件）
+// 桌面外壳/输入法/系统 UI 窗口不展示，避免玩家误操作任务栏、桌面等
+const WIN_SKIP_CLASS_RE = /^(Progman|WorkerW|Shell_TrayWnd|Shell_SecondaryTrayWnd|Windows\.UI\.Core\.CoreWindow|ApplicationManager_ImmersiveShellWindow|TaskListThumbnailWnd|ForegroundStaging|MultitaskingViewFrame|XamlExplorerHostIslandWindow|Windows\.UI\.Composition\.DesktopWindowXamlSource|NativeHWNDHost|EdgeUiInputTopWndClass|IME|MSCTFIME UI|tooltips_class32)$/i;
+// 结束进程时保护的 Windows 关键进程（结束它们会导致桌面/系统异常）
+const WIN_PROTECTED_PROCS = new Set([
+  'system', 'registry', 'smss.exe', 'csrss.exe', 'wininit.exe', 'services.exe', 'lsass.exe', 'winlogon.exe',
+  'dwm.exe', 'explorer.exe', 'fontdrvhost.exe', 'svchost.exe', 'sihost.exe', 'ctfmon.exe', 'taskhostw.exe',
+  'searchhost.exe', 'startmenuexperiencehost.exe', 'shellexperiencehost.exe', 'textinputhost.exe', 'logonui.exe',
+]);
+
+function monitorBrief(m) {
+  if (!m) return { available: false };
+  return {
+    available: true, device: m.device, name: m.name, width: m.width, height: m.height,
+    left: m.left, top: m.top, primary: !!m.primary,
+  };
+}
+
+/** 当前桌面上的可见应用窗口（按窗口中心/重叠面积归到主屏或虚拟屏） */
+function collectDesktopWindows() {
+  const monitors = displays.listMonitors();
+  const v = displays.virtualMonitor(monitors);
+  const p = displays.physicalMonitor(monitors);
+  const procNames = new Map();
+  try { for (const pr of win.listProcesses()) procNames.set(pr.pid, pr.name || ''); } catch (_) { /* ignore */ }
+  let mirrorPids = new Set();
+  try {
+    const mp = iconMirror.status().pid;
+    if (mp) mirrorPids = win.descendantPids(mp);
+  } catch (_) { /* ignore */ }
+  const monitorOf = (w) => {
+    const cx = w.left + w.width / 2;
+    const cy = w.top + w.height / 2;
+    const hit = monitors.find((m) => cx >= m.left && cx < m.left + m.width && cy >= m.top && cy < m.top + m.height);
+    if (hit) return hit.virtual ? 'virtual' : 'physical';
+    let best = null;
+    let bestArea = 0;
+    for (const m of monitors) {
+      const ix = Math.max(0, Math.min(w.right, m.left + m.width) - Math.max(w.left, m.left));
+      const iy = Math.max(0, Math.min(w.bottom, m.top + m.height) - Math.max(w.top, m.top));
+      const a = ix * iy;
+      if (a > bestArea) { bestArea = a; best = m; }
+    }
+    return best ? (best.virtual ? 'virtual' : 'physical') : '';
+  };
+  const out = [];
+  for (const w of win.listWindows()) {
+    if (!w || !w.hwnd || !w.title) continue;
+    if (w.pid === process.pid || mirrorPids.has(w.pid)) continue;
+    if (WIN_SKIP_CLASS_RE.test(w.class || '')) continue;
+    if (w.left <= -30000 || w.top <= -30000) continue; // 最小化窗口不列出
+    if (w.area < 100 * 60) continue;
+    const mon = monitorOf(w);
+    if (!mon) continue;
+    out.push({
+      hwnd: w.hwnd, pid: w.pid,
+      process: procNames.get(w.pid) || '',
+      title: String(w.title).slice(0, 200),
+      class: w.class || '',
+      monitor: mon,
+      left: w.left, top: w.top, width: w.width, height: w.height,
+    });
+  }
+  out.sort((a, b) => (a.process || '').localeCompare(b.process || '', 'zh-CN', { numeric: true })
+    || a.title.localeCompare(b.title, 'zh-CN'));
+  return { physical: monitorBrief(p), virtual: monitorBrief(v), windows: out };
 }
 
 function directoryExists(p) {
@@ -1186,6 +1254,75 @@ async function handleRequest(req, res) {
       log.warn(`wol send failed: ${err.message || err}`);
       return json(res, 500, { error: err.message || '发送失败' });
     }
+  }
+
+  // ---------- 桌面窗口管理（玩家端设置页：查看主屏/虚拟屏窗口、移动窗口、结束软件） ----------
+  if (p === '/api/windows' && method === 'GET') {
+    if (!playerAllowed(req, url)) return json(res, 401, { error: '需要访问口令', code: 'auth' });
+    try {
+      return json(res, 200, Object.assign({ ok: true }, collectDesktopWindows()));
+    } catch (err) {
+      log.warn('list windows failed:', err.message || err);
+      return json(res, 500, { error: '读取窗口列表失败' });
+    }
+  }
+  if (p === '/api/windows/move' && method === 'POST') {
+    if (!playerAllowed(req, url)) return json(res, 401, { error: '需要访问口令', code: 'auth' });
+    let body;
+    try { body = await readJsonBody(req); } catch (err) { return json(res, 400, { error: err.message }); }
+    const hwnd = Number(body && body.hwnd) || 0;
+    const target = body && body.target === 'virtual' ? 'virtual' : (body && body.target === 'physical' ? 'physical' : '');
+    if (!hwnd || !target) return json(res, 400, { error: '参数不正确' });
+    const info = collectDesktopWindows();
+    const item = info.windows.find((x) => x.hwnd === hwnd);
+    if (!item) return json(res, 404, { error: '窗口不存在或已关闭' });
+    if (item.monitor === target) return json(res, 200, { ok: true, moved: false, already: true });
+    const list = displays.listMonitors();
+    const mon = target === 'virtual' ? displays.virtualMonitor(list) : displays.physicalMonitor(list);
+    if (!mon) return json(res, 400, { error: target === 'virtual' ? '主机未检测到虚拟显示器' : '主机未检测到主显示器' });
+    let moved = false;
+    try {
+      moved = !!win.ensureWindowOnMonitor(hwnd, monitorRectOf(mon));
+      win.focusWindow(hwnd);
+    } catch (err) {
+      return json(res, 500, { error: '移动窗口失败：' + (err.message || err) });
+    }
+    log.info(`window moved by player (${remoteIp(req)}): "${item.title}" pid=${item.pid} -> ${target} moved=${moved}`);
+    return json(res, 200, { ok: true, moved, target });
+  }
+  if (p === '/api/windows/kill' && method === 'POST') {
+    if (!playerAllowed(req, url)) return json(res, 401, { error: '需要访问口令', code: 'auth' });
+    let body;
+    try { body = await readJsonBody(req); } catch (err) { return json(res, 400, { error: err.message }); }
+    const hwnd = Number(body && body.hwnd) || 0;
+    const pidReq = Number(body && body.pid) || 0;
+    const info = collectDesktopWindows();
+    const item = info.windows.find((x) => (hwnd ? x.hwnd === hwnd : (pidReq ? x.pid === pidReq : false)));
+    if (!item) return json(res, 404, { error: '窗口不存在或已关闭' });
+    const pid = item.pid;
+    if (!pid || pid <= 4 || pid === process.pid) return json(res, 403, { error: '该进程受保护，不能结束' });
+    const procName = String(item.process || '').toLowerCase();
+    if (WIN_PROTECTED_PROCS.has(procName)) return json(res, 403, { error: `「${item.process}」是系统关键进程，不能结束` });
+    try {
+      const mirrorPid = iconMirror.status().pid;
+      if (mirrorPid && (pid === mirrorPid || win.descendantPids(mirrorPid).has(pid))) {
+        return json(res, 403, { error: '该进程属于系统组件，不能结束' });
+      }
+    } catch (_) { /* ignore */ }
+    const errText = await new Promise((resolve) => {
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 8000 }, (err, _so, se) => {
+        resolve(err ? (String(se || '').trim() || err.message || '未知错误') : '');
+      });
+    });
+    if (errText) {
+      // 进程可能刚好已自行退出：窗口已不存在时按成功处理
+      if (win.isWindow(item.hwnd)) {
+        log.warn(`terminate process failed by player (${remoteIp(req)}): "${item.title}" pid=${pid} err=${errText}`);
+        return json(res, 500, { error: '结束进程失败：' + errText });
+      }
+    }
+    log.info(`process terminated by player (${remoteIp(req)}): "${item.title}" pid=${pid} proc=${item.process}`);
+    return json(res, 200, { ok: true, pid, process: item.process });
   }
 
   // ---------- 文件传输：浏览电脑目录 / 下载电脑文件 / 上传手机文件 ----------

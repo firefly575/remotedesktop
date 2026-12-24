@@ -211,6 +211,37 @@
             </div>
             <div class="set-inline-note" id="wolHint">正在读取主机远程开机配置…</div>
           </div>
+
+          <div class="set-card set-card-wide">
+            <div class="set-card-head">
+              <div>
+                <h3>桌面窗口</h3>
+                <p class="set-card-sub">查看主屏与虚拟屏当前打开的软件窗口；可把窗口移到另一块屏幕，或结束对应软件。</p>
+              </div>
+              <span class="set-pill" id="winStatePill">读取中…</span>
+            </div>
+            <div class="win-columns">
+              <section class="win-col">
+                <div class="win-col-head">
+                  <span class="win-col-dot"></span>
+                  <b>主屏</b>
+                  <span class="win-col-meta" id="winPhysicalMeta"></span>
+                </div>
+                <div class="win-list" id="winListPhysical"></div>
+              </section>
+              <section class="win-col win-col-virtual">
+                <div class="win-col-head">
+                  <span class="win-col-dot"></span>
+                  <b>虚拟屏</b>
+                  <span class="win-col-meta" id="winVirtualMeta"></span>
+                </div>
+                <div class="win-list" id="winListVirtual"></div>
+              </section>
+            </div>
+            <div class="set-actions">
+              <button class="btn ghost sm" id="winRefresh" type="button">刷新窗口列表</button>
+            </div>
+          </div>
         </div>
       </section>
     </main>

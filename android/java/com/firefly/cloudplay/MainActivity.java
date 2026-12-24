@@ -669,11 +669,10 @@ public class MainActivity extends Activity {
             if (prefs == null) prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
             wolMac = normalizeMac(prefs.getString(KEY_WOL_MAC, ""));
         } catch (Exception ignored) { }
-        String wolHtml = "";
-        if (!wolMac.isEmpty()) {
-            wolHtml = "<a class='wake' href='firefly://wake'>⚡ 局域网唤醒主机</a>"
-                    + "<div class='wolhint'>将从手机向 " + TextUtils.htmlEncode(wolMac) + " 发送 Wake-on-LAN 唤醒包</div>";
-        }
+        String wolHtml = "<a class='wake' href='firefly://wake'>开启主机</a>"
+                + "<div class='wolhint'>" + (wolMac.isEmpty()
+                    ? "首次使用前需先连接主机一次，并在「设置 → 远程开机」保存配置"
+                    : "将从手机向 " + TextUtils.htmlEncode(wolMac) + " 发送 Wake-on-LAN 唤醒包") + "</div>";
         String html = "<!doctype html><html><head><meta charset='utf-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
                 + "<style>body{background:#070b16;color:#e8edff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center}"

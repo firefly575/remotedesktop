@@ -47,6 +47,8 @@
     btnTermPowerShell: $('btnTermPowerShell'), btnTermCmd: $('btnTermCmd'), termHomeHint: $('termHomeHint'),
     wolMac: $('wolMac'), wolBroadcast: $('wolBroadcast'), wolPort: $('wolPort'), wolStatePill: $('wolStatePill'),
     wolSave: $('wolSave'), wolWake: $('wolWake'), wolHint: $('wolHint'),
+    winStatePill: $('winStatePill'), winPhysicalMeta: $('winPhysicalMeta'), winVirtualMeta: $('winVirtualMeta'),
+    winListPhysical: $('winListPhysical'), winListVirtual: $('winListVirtual'), winRefresh: $('winRefresh'),
     termView: $('termView'), termBack: $('termBack'), termTitle: $('termTitle'), termShellSwitch: $('termShellSwitch'),
     termHideBar: $('termHideBar'), termStatus: $('termStatus'), termStatusText: $('termStatusText'), termReconnect: $('termReconnect'),
     termScreen: $('termScreen'), termOutput: $('termOutput'), termInputLine: $('termInputLine'), termPrompt: $('termPrompt'),
@@ -131,6 +133,8 @@
     terminalInfo: { enabled: true, cmd: true, powershell: true },
     // 远程开机：主机配置（也缓存到 localStorage + Android 原生桥，供离线唤醒使用）
     wolInfo: null, wolFetchedAt: 0, wolBusy: false,
+    // 桌面窗口（设置页：主屏/虚拟屏窗口列表、移动窗口、结束软件）
+    windowInfo: null, windowError: '', windowBusy: false, windowTimer: null,
     // 命令指示符（独立终端页面）运行态
     term: {
       open: false, shell: 'powershell', ws: null, connected: false, busy: false, closing: false,
@@ -410,6 +414,7 @@
       panel.hidden = !on;
     }
     if (t === 'settings') onHomeSettingsShown();
+    else stopWindowPoll();
   }
   els.tabBtnGames.addEventListener('click', () => switchHomeTab('games'));
   els.tabBtnDesktop.addEventListener('click', () => switchHomeTab('desktop'));
@@ -702,6 +707,8 @@
     if (view === 'home') {
       // 回到游戏选择页：确保退出全屏并恢复竖屏（Android 壳锁定 PORTRAIT）
       try { const b = nativeBridge(); if (b && typeof b.exitFullscreen === 'function') b.exitFullscreen(); } catch (err) { /* ignore */ }
+    } else {
+      stopWindowPoll();
     }
     updateGamepadVisibility();
   }
@@ -4115,7 +4122,134 @@
     refreshStreamSettings(false);
     state.wolFetchedAt = Date.now();
     refreshWolInfo();
+    refreshWindows(false);
+    startWindowPoll();
   }
+
+  // ============================================================ 桌面窗口（主屏 / 虚拟屏：查看、移动、结束）
+  function escWinHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function stopWindowPoll() {
+    if (state.windowTimer) { clearInterval(state.windowTimer); state.windowTimer = null; }
+  }
+  function startWindowPoll() {
+    stopWindowPoll();
+    state.windowTimer = setInterval(() => {
+      if (state.view !== 'home' || state.homeTab !== 'settings' || document.hidden) return;
+      if (state.windowBusy) return;
+      refreshWindows(false);
+    }, 4000);
+  }
+  async function refreshWindows(showErr) {
+    if (state.hostOnline === false) {
+      state.windowInfo = null;
+      state.windowError = '主机当前离线';
+      renderWindowsPanel();
+      return;
+    }
+    try {
+      const data = await api('/api/windows');
+      state.windowInfo = (data && Array.isArray(data.windows)) ? data : null;
+      state.windowError = state.windowInfo ? '' : '主机返回的数据异常';
+    } catch (err) {
+      state.windowError = err.message || '读取窗口列表失败';
+      if (showErr) showHomeToast(state.windowError);
+    }
+    renderWindowsPanel();
+  }
+  function windowItemHtml(w, target, targetDisabled) {
+    const moveLabel = target === 'virtual' ? '移到虚拟屏' : '移到主屏';
+    const dis = targetDisabled ? ' disabled' : '';
+    const name = escWinHtml(w.process || '未知进程');
+    const title = escWinHtml(w.title || '');
+    return `<div class="win-item" data-hwnd="${Number(w.hwnd) || 0}" data-name="${name}">`
+      + `<div class="win-item-main"><b class="win-item-name">${name}</b><span class="win-item-title">${title || '（无标题）'}</span></div>`
+      + `<div class="win-item-actions">`
+      + `<button class="win-act move" type="button" data-act="move" data-target="${target}"${dis}>${moveLabel}</button>`
+      + `<button class="win-act kill" type="button" data-act="kill">结束</button>`
+      + `</div></div>`;
+  }
+  function renderWindowsPanel() {
+    if (!els.winListPhysical && !els.winListVirtual) return;
+    const info = state.windowInfo;
+    const online = state.hostOnline !== false;
+    const vAvail = !!(info && info.virtual && info.virtual.available);
+    if (els.winStatePill) {
+      els.winStatePill.className = 'set-pill';
+      if (!online) {
+        els.winStatePill.textContent = '主机离线';
+        els.winStatePill.classList.add('bad');
+      } else if (!info) {
+        els.winStatePill.textContent = state.windowError ? '读取失败' : '读取中…';
+        if (state.windowError) els.winStatePill.classList.add('bad');
+      } else {
+        const n = info.windows.length;
+        els.winStatePill.textContent = n ? `${n} 个窗口` : '暂无窗口';
+        els.winStatePill.classList.add('ok');
+      }
+    }
+    const resText = (m) => (m && m.available ? `${m.width}×${m.height}` : '');
+    if (els.winPhysicalMeta) {
+      const p = info && info.physical;
+      els.winPhysicalMeta.textContent = (p && p.available) ? `${p.name || '主显示器'} · ${resText(p)}` : '';
+    }
+    if (els.winVirtualMeta) {
+      els.winVirtualMeta.textContent = vAvail ? `${info.virtual.name || '虚拟显示器'} · ${resText(info.virtual)}` : (info ? '未检测到虚拟屏' : '');
+    }
+    const fill = (box, monitor, emptyText) => {
+      if (!box) return;
+      if (!info) {
+        box.innerHTML = `<div class="win-empty">${escWinHtml(state.windowError || (online ? '正在读取窗口列表…' : '主机当前离线'))}</div>`;
+        return;
+      }
+      const list = info.windows.filter((w) => w.monitor === monitor);
+      if (!list.length) {
+        box.innerHTML = `<div class="win-empty">${escWinHtml(emptyText)}</div>`;
+        return;
+      }
+      box.innerHTML = list.map((w) => windowItemHtml(w, monitor === 'physical' ? 'virtual' : 'physical', monitor === 'physical' && !vAvail)).join('');
+    };
+    fill(els.winListPhysical, 'physical', '主屏上没有打开的窗口');
+    fill(els.winListVirtual, 'virtual', vAvail ? '虚拟屏上没有打开的窗口' : '主机未检测到虚拟显示器');
+  }
+  async function onWindowAction(e) {
+    const btn = e.target && e.target.closest ? e.target.closest('.win-act') : null;
+    if (!btn || btn.disabled) return;
+    const item = btn.closest('.win-item');
+    if (!item || state.windowBusy) return;
+    const hwnd = Number(item.dataset.hwnd) || 0;
+    const name = item.dataset.name || '该软件';
+    if (!hwnd) return;
+    const act = btn.dataset.act;
+    if (act === 'kill') {
+      const ok = window.confirm(`结束「${name}」？\n未保存的内容可能丢失。`);
+      if (!ok) return;
+    }
+    state.windowBusy = true;
+    item.classList.add('busy');
+    try {
+      if (act === 'kill') {
+        await api('/api/windows/kill', { method: 'POST', body: JSON.stringify({ hwnd }) });
+        showHomeToast(`已结束「${name}」`);
+      } else {
+        const target = btn.dataset.target === 'virtual' ? 'virtual' : 'physical';
+        const r = await api('/api/windows/move', { method: 'POST', body: JSON.stringify({ hwnd, target }) });
+        if (r && r.already) showHomeToast('窗口已在目标屏幕');
+        else if (r && r.moved) showHomeToast(target === 'virtual' ? '已移到虚拟屏' : '已移到主屏');
+        else showHomeToast('窗口位置未变化');
+      }
+    } catch (err) {
+      showHomeToast(err.message || '操作失败');
+    } finally {
+      state.windowBusy = false;
+      await refreshWindows(false);
+    }
+  }
+  if (els.winRefresh) els.winRefresh.addEventListener('click', () => refreshWindows(true));
+  [els.winListPhysical, els.winListVirtual].forEach((box) => {
+    if (box) box.addEventListener('click', onWindowAction);
+  });
 
   // ============================================================ 远程开机（Wake-on-LAN）
   const WOL_LS_KEY = 'cp_wol_info';
@@ -4145,6 +4279,11 @@
     const b = nativeBridge();
     if (b && typeof b.saveWolConfig === 'function') {
       try { b.saveWolConfig(cache.mac, cache.broadcast, String(cache.port)); } catch (_) { /* ignore */ }
+    }
+    // 同步给 PC 客户端壳（Electron preload）：主机离线时连接设置页的「开启主机」可直接发唤醒包
+    const pc = pcClientBridge();
+    if (pc && typeof pc.saveWolConfig === 'function') {
+      try { pc.saveWolConfig(cache.mac, cache.broadcast, String(cache.port)); } catch (_) { /* ignore */ }
     }
   }
 
@@ -4291,6 +4430,12 @@
     }
   }
 
+  // PC 客户端（Electron）原生桥：远程开机
+  function pcClientBridge() {
+    const b = window.cloudplay;
+    return (b && typeof b.wakeHost === 'function') ? b : null;
+  }
+
   // 调用 Android 原生桥发送 Magic Packet（返回解析后的对象；无原生桥时返回 null）
   function nativeWakeOnLan(mac, broadcast, port) {
     const b = nativeBridge();
@@ -4323,6 +4468,22 @@
         const targets = Array.isArray(native.targets) && native.targets.length ? native.targets.join('、') : '局域网广播';
         showHomeToast(`已从手机发送唤醒数据包（${targets}，共 ${native.packets || 1} 个）`, 3600);
         return;
+      }
+      // PC 客户端壳（Electron）：由本机通过 UDP 广播发送 Magic Packet
+      const pc = pcClientBridge();
+      if (pc) {
+        try {
+          const r = await pc.wakeHost();
+          if (r && r.ok) {
+            const targets = Array.isArray(r.targets) && r.targets.length ? r.targets.join('、') : '局域网广播';
+            showHomeToast(`已从电脑发送唤醒数据包（${targets}，共 ${r.packets || 1} 个）`, 3600);
+            return;
+          }
+          if (state.hostOnline === false) {
+            showHomeToast('开启主机失败：' + ((r && r.error) || '未知错误'), 4200);
+            return;
+          }
+        } catch (_) { /* ignore */ }
       }
       if (state.hostOnline === false) {
         showHomeToast('主机当前离线，且当前环境无法从手机直接发送唤醒包；请使用 FIREFLY App 打开本页后重试', 4200);
