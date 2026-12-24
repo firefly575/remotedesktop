@@ -4265,6 +4265,8 @@
 
   function saveWolCache(info) {
     if (!info || typeof info !== 'object') return;
+    const lanIps = Array.isArray(info.lanIps) ? info.lanIps.filter((x) => typeof x === 'string' && x) : [];
+    const peers = Array.isArray(info.peers) ? info.peers.filter((p) => p && p.ip).map((p) => ({ ip: p.ip, name: p.name || '' })) : [];
     const cache = {
       enabled: info.enabled !== false,
       mac: info.mac || '',
@@ -4272,18 +4274,23 @@
       port: Number(info.port) || 9,
       macSource: info.macSource || '',
       broadcastSource: info.broadcastSource || '',
+      lanIps,
+      peers,
       savedAt: Date.now(),
     };
     try { localStorage.setItem(WOL_LS_KEY, JSON.stringify(cache)); } catch (_) { /* ignore */ }
-    // 同步给 Android 原生壳：主机离线时错误页 / 下次打开 App 也能直接发唤醒包
+    // 同步给 Android 原生壳：主机离线时错误页 / 下次打开 App 也能直接发唤醒包，或找同一局域网的 Tailscale 设备转发
     const b = nativeBridge();
     if (b && typeof b.saveWolConfig === 'function') {
       try { b.saveWolConfig(cache.mac, cache.broadcast, String(cache.port)); } catch (_) { /* ignore */ }
     }
-    // 同步给 PC 客户端壳（Electron preload）：主机离线时连接设置页的「开启主机」可直接发唤醒包
+    if (b && typeof b.saveWolExtra === 'function') {
+      try { b.saveWolExtra(JSON.stringify({ lanIps, peers })); } catch (_) { /* ignore */ }
+    }
+    // 同步给 PC 客户端壳（Electron preload）：主机离线时连接设置页的「开启主机」可直接发唤醒包或经其他设备转发
     const pc = pcClientBridge();
     if (pc && typeof pc.saveWolConfig === 'function') {
-      try { pc.saveWolConfig(cache.mac, cache.broadcast, String(cache.port)); } catch (_) { /* ignore */ }
+      try { pc.saveWolConfig(cache.mac, cache.broadcast, String(cache.port), { lanIps, peers }); } catch (_) { /* ignore */ }
     }
   }
 
@@ -4462,25 +4469,35 @@
     state.wolBusy = true;
     if (els.wolWake) { els.wolWake.disabled = true; els.wolWake.textContent = '正在发送…'; }
     try {
-      // 优先用 Android 原生桥（DatagramSocket 广播），成功就不必经过主机服务
+      // 优先用 Android 原生桥（同局域网直接广播；不同局域网则找同一局域网的 Tailscale 设备转发）
       const native = nativeWakeOnLan(mac, broadcast, port);
       if (native && native.ok) {
         const targets = Array.isArray(native.targets) && native.targets.length ? native.targets.join('、') : '局域网广播';
-        showHomeToast(`已从手机发送唤醒数据包（${targets}，共 ${native.packets || 1} 个）`, 3600);
+        if (native.mode === 'relay') showHomeToast(`已通过设备「${native.relay || '局域网中继'}」转发唤醒数据包`, 3800);
+        else showHomeToast(`已从手机发送唤醒数据包（${targets}，共 ${native.packets || 1} 个）`, 3600);
         return;
       }
-      // PC 客户端壳（Electron）：由本机通过 UDP 广播发送 Magic Packet
+      if (native && native.code === 'no-lan-peer') {
+        showHomeToast('无设备和电脑在同一局域网', 4200);
+        return;
+      }
+      if (native && native.error && state.hostOnline === false) {
+        showHomeToast('开启主机失败：' + native.error, 4000);
+        return;
+      }
+      // PC 客户端壳（Electron）：同局域网由本机发广播；不同局域网则经同一局域网的其他 Tailscale 设备转发
       const pc = pcClientBridge();
       if (pc) {
         try {
           const r = await pc.wakeHost();
           if (r && r.ok) {
             const targets = Array.isArray(r.targets) && r.targets.length ? r.targets.join('、') : '局域网广播';
-            showHomeToast(`已从电脑发送唤醒数据包（${targets}，共 ${r.packets || 1} 个）`, 3600);
+            if (r.mode === 'relay') showHomeToast(`已通过设备「${r.relay || '局域网中继'}」转发唤醒数据包`, 3800);
+            else showHomeToast(`已从电脑发送唤醒数据包（${targets}，共 ${r.packets || 1} 个）`, 3600);
             return;
           }
           if (state.hostOnline === false) {
-            showHomeToast('开启主机失败：' + ((r && r.error) || '未知错误'), 4200);
+            showHomeToast((r && r.error) || '开启主机失败', 4200);
             return;
           }
         } catch (_) { /* ignore */ }

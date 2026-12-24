@@ -178,7 +178,7 @@
       }
       const wol = cfg.wol || {};
       $('wolTip').textContent = wol.mac
-        ? ('已缓存主机网卡 ' + wol.mac + '：主机已关机时点「开启主机」从本机局域网发送唤醒包（需与主机同一局域网，且已开启 BIOS/网卡 Wake-on-LAN）。')
+        ? ('已缓存主机网卡 ' + wol.mac + '：主机已关机时点「开启主机」——若本机与主机在同一局域网会直接发送唤醒包；否则会在 Tailscale 在线设备中寻找与主机同一局域网的设备代为转发（需已开启 BIOS/网卡 Wake-on-LAN）。')
         : '尚未缓存主机网卡信息：请先成功连接一次主机，并在「设置 → 远程开机」保存配置，之后即可在此处「开启主机」。';
     })();
 
@@ -202,7 +202,10 @@
         const r = await window.cloudplay.wakeHost();
         if (r && r.ok) {
           const targets = Array.isArray(r.targets) && r.targets.length ? r.targets.join('、') : '局域网广播';
-          setStatus('ok', `已发送唤醒包（${targets}，共 ${r.packets || 1} 个），等待主机开机后自动重连…`);
+          const via = r.mode === 'relay'
+            ? `已通过设备「${r.relay || '局域网中继'}」转发唤醒包`
+            : '已从本机发送唤醒包';
+          setStatus('ok', `${via}（${targets}，共 ${r.packets || 1} 个），等待主机开机后自动重连…`);
           clearTimeout(wakeTimer);
           wakeTimer = setTimeout(() => {
             try { window.cloudplay.reconnect(); } catch (err) { /* ignore */ }

@@ -25,7 +25,7 @@
 | 需要填写的位置 | 占位符 / 默认值 | 改成什么 |
 | --- | --- | --- |
 | 客户端首次启动（APK / EXE / 浏览器） | 不内置任何主机地址，默认 `http://127.0.0.1:8765/`（见 `client/main.js` 的 `DEFAULT_URL`、`client/setup.html` 的输入框提示） | 实际的主机地址，例如 `http://192.168.x.x:8765/`、`http://100.x.y.z:8765/` 或 `https://xxx.ts.net/`；客户端首次打开时在界面填写即可，不必改代码 |
-| `host/config.json` | 不提交到仓库，首次启动自动生成通用默认值 | `accessKey`（访问口令）、`desktopAuth.token/password`（控制电脑令牌/密码）、`uploadDir`（上传保存目录，示例 `D:/download` 为占位路径）、`wt.cert/key`（证书路径）；`wol.mac` / `wol.broadcast` 留空时自动探测本机主网卡，也可手动填写，`wol.port` 默认 9 |
+| `host/config.json` | 不提交到仓库，首次启动自动生成通用默认值 | `accessKey`（访问口令）、`desktopAuth.token/password`（控制电脑令牌/密码）、`uploadDir`（上传保存目录，示例 `D:/download` 为占位路径）、`wt.cert/key`（证书路径）；`wol.mac` / `wol.broadcast` 留空时自动探测本机主网卡，也可手动填写，`wol.port` 默认 9，`wol.relay` 默认 `true`（允许本机作为远程开机中继） |
 | `host/data/games.json` | 不提交到仓库（`.gitignore`） | 自己的游戏白名单：`exe` / `cwd` / `preExe` / `prePorts` 必须填**本机真实的绝对路径**（示例里的 `D:\Games\...` 均为占位符） |
 | `host/bin/ffmpeg.exe` | 不提交到仓库 | 自行放入支持 `gdigrab` + `libx264` 的 ffmpeg |
 | `host/certs/ts.crt` / `ts.key` | 不提交到仓库 | 用 `tailscale cert <你的设备名>.<tailnet>.ts.net` 生成后放入（不启用 WebTransport 可跳过） |
@@ -51,8 +51,8 @@
 
 - 发布页：[Releases · v1.0.0](https://github.com/firefly575/remotedesktop/releases/tag/v1.0.0)
 - 校验值（SHA-256）：
-  - `FIREFLY.apk`：`E05AA1121659EC16149CA63FBE0211DC1CA9B76F3E2E6330654E2B0B791E9355`
-  - `FIREFLY-PC-Player-1.0.0.exe`：`F99B484DFC352EBE4DA16483BCE607AB0E0805C91CA92EF55341F9A212184338`
+  - `FIREFLY.apk`：`387FAA7825BE915190709B8DE08A73715734E2D0D10B5ABBA8D500E1033946B4`
+  - `FIREFLY-PC-Player-1.0.0.exe`：`6E64C5922E8DBE75122BF15B73FEC39D10CD0A29C638A423BC8947A116E4ABD2`
 - 安装包未做商业代码签名，Windows SmartScreen / Android 可能提示「未知来源」，请确认来源为官方 Release 后再继续。
 
 > 两个安装包只负责连接主机；主机端（`host/`）仍需按下面的步骤部署。源码与构建脚本在仓库中，更新后可以自行重新打包。
@@ -89,7 +89,7 @@
 | 传输 | 优先 WebTransport（QUIC/UDP），失败自动回退 WebSocket |
 | 画质调节 | 玩家端/管理台可实时修改分辨率、帧率、码率、是否叠加主机光标（玩家端位于首页「设置」标签页，连接方式也在其中切换） |
 | 命令指示符 | 首页「设置 → 命令指示符」在手机端打开独立终端页面（黑底等宽字体、快捷按键栏），通过 WebSocket `/ws/terminal` 直接执行主机上的 CMD / PowerShell 命令；只传输终端文本，不抓取主机画面，也不依赖串流编码器 |
-| 远程开机 | 基于 Wake-on-LAN：主机在线时网页可发送 Magic Packet；Android App 与 Electron 客户端会把 MAC/广播地址/端口缓存到本机，主机离线提示页均提供「开启主机」按钮（需 BIOS/网卡开启 WOL，且客户端与主机在同一局域网） |
+| 远程开机 | 基于 Wake-on-LAN，带智能选路：发起者与主机在同一局域网时直接发送 Magic Packet；不在同一局域网时自动在 Tailscale 在线设备中寻找与主机同一局域网的设备代为转发；所有在线设备都不在主机局域网时提示「无设备和电脑在同一局域网」。Android App 与 Electron 客户端会缓存 MAC / 广播地址 / 端口 / 主机局域网 IP / Tailscale 在线设备列表，主机离线提示页均提供「开启主机」按钮（需 BIOS/网卡开启 WOL） |
 | 桌面窗口 | 首页「设置 → 桌面窗口」按主屏/虚拟屏列出当前打开的软件窗口；可把窗口移到另一块屏幕（`POST /api/windows/move`），或结束对应软件（`POST /api/windows/kill`，系统关键进程受保护） |
 | 画面缩放 | 串流设置页可调缩放率（50%~400%，直接输入或 ＋/－ 点按、长按连续缩放）；放大后可用上下左右键（点按/长按连续移动）平移画面，设置页与画面底部浮动盘均可操作，仅本地显示层缩放，不改变主机分辨率与编码 |
 | 白名单 | 只有 `host/data/games.json` 中启用且存在的游戏才能被玩家启动 |
@@ -422,7 +422,8 @@ D:\Games\MyGame\MyGame.exe
     "enabled": true,
     "mac": "",
     "broadcast": "",
-    "port": 9
+    "port": 9,
+    "relay": true
   }
 }
 ```
@@ -461,6 +462,7 @@ D:\Games\MyGame\MyGame.exe
 | `wol.mac` | 目标网卡 MAC；留空 = 自动探测主机主网卡的 MAC |
 | `wol.broadcast` | 目标广播地址；留空 = 自动使用主网卡所在网段的广播地址（发送时另会补发 `255.255.255.255`） |
 | `wol.port` | 唤醒包 UDP 端口，默认 9（常见还有 7） |
+| `wol.relay` | 是否允许本机作为「远程开机中继」：`true`（默认）时，Tailscale 上的其他设备可请求本机代为向局域网发送 Magic Packet；`false` 时 `/api/wol/relay` 返回 403 |
 | `uac.remote` | 可选，`false` 关闭自动把 UAC 弹窗切到普通桌面 |
 | `httpsPort` | 可选，直连 HTTPS 端口，默认 9443 |
 | `uploadDir` | 可选，玩家上传文件的保存目录，默认 `<用户目录>/Downloads/CloudPlayUploads`；可改成任意绝对路径，例如 `D:/download` |
@@ -486,13 +488,21 @@ D:\Games\MyGame\MyGame.exe
 
 ### 远程开机（Wake-on-LAN）
 
-- 主机侧：`GET /api/wol` 返回当前生效的 MAC / 广播地址 / 端口（留空字段会自动探测本机主网卡）；`POST /api/wol` 由主机发送 Magic Packet；`POST /api/wol/config` 可保存玩家端在设置页填写的 MAC / 广播 / 端口（需要口令）。
-- 玩家端「设置 → 远程开机」可填写目标 MAC、广播地址、UDP 端口并保存；该配置会缓存到浏览器 `localStorage`，同时通过 `FireflyNative.saveWolConfig()` 写入 Android App 的 SharedPreferences，PC 客户端则通过 `window.cloudplay.saveWolConfig()` 写入客户端配置文件（`config.json` 的 `wol` 字段）。
+- **智能开机逻辑**（Android App、PC 客户端、玩家端「设置 → 远程开机 → 唤醒主机」共用同一套判断）：
+  1. 先判断**发起者是否与主机在同一局域网**（按本机物理网卡掩码与主机缓存的局域网 IP 比对网段）→ 是则直接发送 Magic Packet；
+  2. 不在同一局域网 → 检查 **Tailscale 在线设备**（主机 `/api/wol` 返回的 `peers` 列表 + 本机 `tailscale status` 在线节点），逐个请求对端的 `GET /api/wol/relay-info`，找到**与主机在同一局域网**的设备后，调用其 `POST /api/wol/relay` 由该设备代为广播 Magic Packet；
+  3. 所有在线设备都不与主机在同一局域网 → 提示 **「无设备和电脑在同一局域网」**。
+- 主机侧接口：
+  - `GET /api/wol` 返回当前生效的 MAC / 广播地址 / 端口（留空字段会自动探测本机主网卡），以及 `lanIps`（主机物理网卡局域网 IP 列表）、`relay`（是否允许中继）、`peers`（Tailscale 在线设备 `{ ip, name, dns, os, curAddr }`，30 秒缓存）；
+  - `POST /api/wol` 由主机发送 Magic Packet；`POST /api/wol/config` 可保存玩家端在设置页填写的 MAC / 广播 / 端口 / 是否允许中继（需要口令）；
+  - `GET /api/wol/relay-info` 返回 `{ ok, relay, name, lanIps, broadcast }`；`POST /api/wol/relay`（`{ mac, port }`）由本机网卡广播发送 Magic Packet。这两个中继接口**不校验访问口令**（发起者并不知道中继设备的访问口令），只能用于发送 Wake-on-LAN 广播包，不会返回或泄露其他数据；`wol.relay = false` 时拒绝中继。
+- 中继设备来源：**PC 客户端（Electron）** 启动时会在本机 `8765` 端口开启一个极简中继 HTTP 服务（仅实现上面两个接口，端口被占用时自动忽略，例如本机同时运行主机服务端）；主机服务端同样实现了这两个接口。也就是说，想跨网络唤醒主机，需要主机所在局域网里至少有一台在线且运行 FIREFLY 电脑玩家端 / 主机服务端的设备。
+- 玩家端「设置 → 远程开机」可填写目标 MAC、广播地址、UDP 端口并保存；该配置（含主机 `lanIps` 与 Tailscale 在线设备 `peers`）会缓存到浏览器 `localStorage`，同时通过 `FireflyNative.saveWolConfig()` / `saveWolExtra()` 写入 Android App 的 SharedPreferences，PC 客户端则通过 `window.cloudplay.saveWolConfig()` 写入客户端配置文件（`config.json` 的 `wol` 字段）。
 - **物理限制**：主机完全关机后，主机上的 Node 服务并不在运行，纯浏览器页面无法在主机离线时被加载或向局域网发包。因此：
   - 网页端只能在主机在线时发送唤醒包（如远程重启后、定时关机后页面仍打开的情况）；
-  - **Android App** 在主机离线错误页提供「开启主机」按钮，直接从手机发送唤醒包（`FireflyNative.wakeOnLan()`，`DatagramSocket` 广播），发送成功后等待约 15 秒自动重连；
-  - **PC 客户端（Electron）** 在无法连接主机时显示连接设置页，点击「开启主机」由本机通过 UDP 广播发送 Magic Packet（`client/main.js` 的 `sendMagicPacket()`），发送成功约 25 秒后自动重连；若此前从未连接成功过（尚未缓存网卡信息），页面会提示先连接一次并在「设置 → 远程开机」保存配置。
-- 需要主板 BIOS 与网卡驱动开启 Wake-on-LAN（通常是有线网卡），且手机/客户端与主机处于同一局域网/VLAN 广播域；跨网段、Tailscale 组网下广播包无法到达主机。Windows 侧建议关闭「快速启动」，并确认 `powercfg /devicequery wake_armed` 列表里有该网卡。
+  - **Android App** 在主机离线错误页提供「开启主机」按钮，按上述智能逻辑发送（`FireflyNative.wakeOnLan()`），成功后会提示是从手机直发还是经哪台设备转发，约 15 秒后自动重连；
+  - **PC 客户端（Electron）** 在无法连接主机时显示连接设置页，点击「开启主机」按上述智能逻辑发送（`client/main.js` 的 `wakeHostSmart()`），成功约 25 秒后自动重连；若此前从未连接成功过（尚未缓存网卡信息），页面会提示先连接一次并在「设置 → 远程开机」保存配置。
+- 需要主板 BIOS 与网卡驱动开启 Wake-on-LAN（通常是有线网卡），且**实际发包的设备**（发起者本机或中继设备）必须与主机处于同一局域网/VLAN 广播域；Windows 侧建议关闭「快速启动」，并确认 `powercfg /devicequery wake_armed` 列表里有该网卡。
 
 ---
 
@@ -615,7 +625,7 @@ npm start          # 开发运行
 npm run dist       # 打包 portable exe 到 client/dist
 ```
 
-客户端启动后填写主机地址（局域网 IP / Tailscale IP / 域名）即可。主机无法连接时（服务端地址错误、Tailscale 未连通或主机已关机）会进入连接设置页：可修改地址，也可在已缓存主机网卡信息后点「开启主机」通过 Wake-on-LAN 唤醒主机（需与主机同一局域网）。
+客户端启动后填写主机地址（局域网 IP / Tailscale IP / 域名）即可。主机无法连接时（服务端地址错误、Tailscale 未连通或主机已关机）会进入连接设置页：可修改地址，也可在已缓存主机网卡信息后点「开启主机」通过 Wake-on-LAN 唤醒主机（与主机同局域网时由本机直接发送；否则自动寻找与主机同一局域网的 Tailscale 在线设备代为转发，找不到则提示「无设备和电脑在同一局域网」）。
 
 ---
 

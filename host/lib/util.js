@@ -90,6 +90,8 @@ const DEFAULT_CONFIG = {
     mac: '',
     broadcast: '',
     port: 9,
+    // 是否允许作为局域网中继：Tailscale 上不在同一局域网的其他设备可请求本机代为发送 Magic Packet
+    relay: true,
   },
 };
 

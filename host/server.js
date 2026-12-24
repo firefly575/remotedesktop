@@ -319,7 +319,45 @@ function terminalPublicInfo() {
 }
 
 function wolPublicInfo() {
-  return wol.publicInfo((config && config.wol) || {});
+  const info = wol.publicInfo((config && config.wol) || {});
+  // Tailscale 在线设备列表（供玩家端在主机关机时寻找「与主机同一局域网」的设备代为转发开机指令）
+  info.peers = tailscaleOnlinePeers();
+  return info;
+}
+
+/** Tailscale 在线设备（30 秒缓存）：[{ ip, name, dns, os, curAddr }] */
+let tsPeersCache = { at: 0, peers: [] };
+function tailscaleOnlinePeers() {
+  const now = Date.now();
+  if (tsPeersCache.at && now - tsPeersCache.at < 30000) return tsPeersCache.peers;
+  let peers = [];
+  const candidates = ['tailscale', 'C:\\Program Files\\Tailscale\\tailscale.exe'];
+  for (const exe of candidates) {
+    try {
+      const out = execFileSync(exe, ['status', '--json'], { timeout: 4000, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const j = JSON.parse(String(out || '{}'));
+      const map = (j && j.Peer && typeof j.Peer === 'object') ? j.Peer : {};
+      const list = [];
+      for (const k of Object.keys(map)) {
+        const p = map[k];
+        if (!p || !p.Online) continue;
+        const ips = Array.isArray(p.TailscaleIPs) ? p.TailscaleIPs : [];
+        const ip = ips.find((x) => /^\d{1,3}(\.\d{1,3}){3}$/.test(String(x)));
+        if (!ip) continue;
+        list.push({
+          ip,
+          name: p.HostName || '',
+          dns: String(p.DNSName || '').replace(/\.$/, ''),
+          os: p.OS || '',
+          curAddr: p.CurAddr || '',
+        });
+      }
+      peers = list;
+      break;
+    } catch (_) { /* 未安装 / 未登录 Tailscale */ }
+  }
+  tsPeersCache = { at: now, peers };
+  return peers;
 }
 
 // ---------------------------------------------------------------- 桌面窗口管理（玩家端设置页：主屏/虚拟屏窗口列表、移动窗口、结束软件）
@@ -423,7 +461,7 @@ function validateTerminalSettings(body) {
 /** 校验 wol 配置；返回 { value } 或 { error }，不修改现有配置 */
 function validateWolSettings(body) {
   const w = config.wol;
-  const next = { enabled: w.enabled !== false, mac: w.mac || '', broadcast: w.broadcast || '', port: w.port || 9 };
+  const next = { enabled: w.enabled !== false, mac: w.mac || '', broadcast: w.broadcast || '', port: w.port || 9, relay: w.relay !== false };
   if (!body || typeof body !== 'object') return { value: next };
   if ('mac' in body) {
     const raw = String(body.mac || '').trim();
@@ -446,6 +484,7 @@ function validateWolSettings(body) {
     next.port = n;
   }
   if ('enabled' in body) next.enabled = !!body.enabled;
+  if ('relay' in body) next.relay = !!body.relay;
   return { value: next };
 }
 
@@ -1052,7 +1091,7 @@ function adminState() {
     audio: audio.status(),
     audioSessions: sessionMuter.status(),
     terminal: terminalPublicInfo(),
-    wol: Object.assign({}, wolPublicInfo(), {
+    wol: Object.assign({}, wol.publicInfo((config && config.wol) || {}), {
       interfaces: wol.listCandidates().map((x) => ({
         name: x.name, ip: x.ip, mac: x.mac, broadcast: x.broadcast, virtual: x.virtual,
       })),
@@ -1156,7 +1195,7 @@ async function handleRequest(req, res) {
       input: inputFlags(),
       audio: audio.isEnabled(),
       terminal: terminalPublicInfo(),
-      wol: { enabled: wolPublicInfo().enabled, available: !!wolPublicInfo().mac },
+      wol: { enabled: wol.publicInfo((config && config.wol) || {}).enabled, available: !!wol.publicInfo((config && config.wol) || {}).mac },
       viaTailnet: isTailscaleClient(req),
       uploadDir: uploadDir(),
       displays: displaysInfo(),
@@ -1253,6 +1292,37 @@ async function handleRequest(req, res) {
     } catch (err) {
       log.warn(`wol send failed: ${err.message || err}`);
       return json(res, 500, { error: err.message || '发送失败' });
+    }
+  }
+
+  // ---------- 远程开机：局域网中继 ----------
+  // 主机离线时，Tailscale 上不在同一局域网的其他设备可请求「与主机同一局域网」的在线设备代为发送 Magic Packet。
+  // 这两个接口不校验访问口令（发起者并不知道中继设备的访问口令），但只能用于发送 Wake-on-LAN 广播包，不会泄露数据。
+  if (p === '/api/wol/relay-info' && method === 'GET') {
+    const info = wol.publicInfo((config && config.wol) || {});
+    return json(res, 200, {
+      ok: true,
+      relay: info.relay !== false,
+      name: os.hostname(),
+      lanIps: info.lanIps || [],
+      broadcast: info.broadcast || '',
+    });
+  }
+  if (p === '/api/wol/relay' && method === 'POST') {
+    if (wol.publicInfo((config && config.wol) || {}).relay === false) return json(res, 403, { error: '该设备未开启远程开机中继' });
+    let body;
+    try { body = await readJsonBody(req); } catch (err) { return json(res, 400, { error: err.message }); }
+    const mac = wol.normalizeMac(body && body.mac);
+    if (!mac) return json(res, 400, { error: 'MAC 地址格式不正确' });
+    const port = wol.clampPort(body && body.port);
+    try {
+      const eff = wol.effectiveConfig((config && config.wol) || {});
+      const r = await wol.sendMagicPacket({ mac, broadcast: eff.broadcast || '', port, repeats: 3 });
+      log.info(`wol relay: magic packet forwarded by ${os.hostname()} for ${remoteIp(req)}: mac=${mac} targets=${r.targets.join(',')} port=${r.port} packets=${r.packets}`);
+      return json(res, 200, { ok: true, relay: os.hostname(), mac, targets: r.targets, port: r.port, packets: r.packets });
+    } catch (err) {
+      log.warn(`wol relay failed: ${err.message || err}`);
+      return json(res, 500, { error: err.message || '转发失败' });
     }
   }
 

@@ -37,11 +37,21 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
+import java.net.HttpURLConnection;
+import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Enumeration;
 import java.util.List;
 
 /**
@@ -56,6 +66,8 @@ public class MainActivity extends Activity {
     private static final String KEY_WOL_MAC = "wol_mac";
     private static final String KEY_WOL_BROADCAST = "wol_broadcast";
     private static final String KEY_WOL_PORT = "wol_port";
+    private static final String KEY_WOL_LAN = "wol_lan_ips";
+    private static final String KEY_WOL_PEERS = "wol_peers";
     private static final int REQ_FILE = 1001;
     private static final int BG_COLOR = 0xFF070B16;
 
@@ -399,7 +411,42 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) { }
         }
 
-        /** 从手机直接发送 Wake-on-LAN Magic Packet（返回 JSON 字符串：{ok, mac, targets, port, packets} 或 {ok:false, error}） */
+        /** 缓存主机的局域网信息与 Tailscale 在线设备列表（用于判断是否同局域网 / 寻找可转发开机的设备） */
+        @JavascriptInterface
+        public void saveWolExtra(String json) {
+            try {
+                if (prefs == null) prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+                JSONObject o = new JSONObject(String.valueOf(json == null ? "{}" : json));
+                JSONArray lan = o.optJSONArray("lanIps");
+                List<String> lanList = new ArrayList<String>();
+                if (lan != null) {
+                    for (int i = 0; i < lan.length(); i++) {
+                        String ip = lan.optString(i, "").trim();
+                        if (isValidIpv4(ip) && !lanList.contains(ip)) lanList.add(ip);
+                    }
+                }
+                JSONArray peers = o.optJSONArray("peers");
+                JSONArray cleanPeers = new JSONArray();
+                if (peers != null) {
+                    for (int i = 0; i < peers.length(); i++) {
+                        JSONObject p = peers.optJSONObject(i);
+                        if (p == null) continue;
+                        String ip = p.optString("ip", "").trim();
+                        if (!isValidIpv4(ip)) continue;
+                        JSONObject cp = new JSONObject();
+                        cp.put("ip", ip);
+                        cp.put("name", p.optString("name", ""));
+                        cleanPeers.put(cp);
+                    }
+                }
+                SharedPreferences.Editor ed = prefs.edit();
+                ed.putString(KEY_WOL_LAN, new JSONArray(lanList).toString());
+                ed.putString(KEY_WOL_PEERS, cleanPeers.toString());
+                ed.apply();
+            } catch (Throwable ignored) { }
+        }
+
+        /** 智能远程开机：同局域网直接广播；否则寻找 Tailscale 在线设备中与主机同一局域网的设备代为转发 */
         @JavascriptInterface
         public String wakeOnLan(String mac, String broadcast, String port) {
             String m = normalizeMac(mac);
@@ -413,7 +460,7 @@ public class MainActivity extends Activity {
                     p = Integer.parseInt(String.valueOf(port).trim());
                 } catch (Exception ignored) { }
                 if (p < 1 || p > 65535) p = prefs.getInt(KEY_WOL_PORT, 9);
-                return sendWol(m, b, String.valueOf(p));
+                return wakeHostSmart(m, b, String.valueOf(p));
             } catch (Throwable e) {
                 return "{\"ok\":false,\"error\":\"发送失败\"}";
             }
@@ -550,7 +597,241 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 主机离线错误页：用本机缓存的配置从手机直接发送唤醒包，随后延时重连 */
+    // ---------------------------------------------------------------- 智能远程开机（局域网判断 + Tailscale 设备转发）
+
+    /** 把 IPv4 字符串转成 32 位无符号数值（非法返回 0） */
+    private static long ipv4ToLong(String ip) {
+        try {
+            String[] p = String.valueOf(ip).trim().split("\\.");
+            if (p.length != 4) return 0;
+            long n = 0;
+            for (int i = 0; i < 4; i++) n = (n << 8) | (Integer.parseInt(p[i]) & 0xFF);
+            return n & 0xFFFFFFFFL;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** 前缀长度 → 点分十进制掩码 */
+    private static String prefixToMask(int pl) {
+        long m = pl <= 0 ? 0L : (pl >= 32 ? 0xFFFFFFFFL : ((0xFFFFFFFFL << (32 - pl)) & 0xFFFFFFFFL));
+        return ((m >>> 24) & 255) + "." + ((m >>> 16) & 255) + "." + ((m >>> 8) & 255) + "." + (m & 255);
+    }
+
+    /** 本机物理局域网网卡（排除回环 / VPN / 蜂窝）的 IPv4 与掩码 */
+    private static List<String[]> localIpv4List() {
+        List<String[]> out = new ArrayList<String[]>();
+        try {
+            Enumeration<NetworkInterface> ifs = NetworkInterface.getNetworkInterfaces();
+            if (ifs == null) return out;
+            while (ifs.hasMoreElements()) {
+                NetworkInterface nif = ifs.nextElement();
+                if (nif == null || !nif.isUp() || nif.isLoopback()) continue;
+                String name = nif.getName() == null ? "" : nif.getName().toLowerCase();
+                if (name.matches("^(tun|tap|tailscale|rmnet|ccmni|pdp|ppp|dummy|sit|ip6tnl).*")) continue;
+                if (name.contains("tailscale") || name.contains("vpn")) continue;
+                List<InterfaceAddress> addrs = nif.getInterfaceAddresses();
+                if (addrs == null) continue;
+                for (InterfaceAddress ia : addrs) {
+                    if (ia == null || ia.getAddress() == null) continue;
+                    if (!(ia.getAddress() instanceof Inet4Address)) continue;
+                    String ip = ia.getAddress().getHostAddress();
+                    if (ip == null) continue;
+                    int pct = ip.indexOf('%');
+                    if (pct >= 0) ip = ip.substring(0, pct);
+                    if (!isValidIpv4(ip) || ip.startsWith("169.254.")) continue;
+                    int pl = ia.getNetworkPrefixLength();
+                    if (pl < 1 || pl > 32) continue;
+                    out.add(new String[]{ ip, prefixToMask(pl) });
+                }
+            }
+        } catch (Throwable ignored) { }
+        return out;
+    }
+
+    /** 本机是否与主机在同一局域网（按本机网卡掩码判断主机任一局域网 IP 是否同网段） */
+    private static boolean isLocalOnSameLan(List<String> hostLanIps) {
+        if (hostLanIps == null || hostLanIps.isEmpty()) return false;
+        List<String[]> locals = localIpv4List();
+        for (String[] l : locals) {
+            long lN = ipv4ToLong(l[0]);
+            long mN = ipv4ToLong(l[1]);
+            if (mN == 0) continue;
+            for (String h : hostLanIps) {
+                if (!isValidIpv4(h)) continue;
+                if ((lN & mN) == (ipv4ToLong(h) & mN)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** 取 IPv4 前三段（常见家庭/办公 /24 网段） */
+    private static String lan3(String ip) {
+        String s = ip == null ? "" : ip.trim();
+        int idx = s.lastIndexOf('.');
+        return idx > 0 ? s.substring(0, idx) : s;
+    }
+
+    /** 两个局域网 IP 列表是否属于同一网段（按前三段判断） */
+    private static boolean sameLan3(List<String> a, List<String> b) {
+        if (a == null || b == null) return false;
+        for (String x : a) {
+            if (!isValidIpv4(x)) continue;
+            for (String y : b) {
+                if (!isValidIpv4(y)) continue;
+                if (lan3(x).equals(lan3(y))) return true;
+            }
+        }
+        return false;
+    }
+
+    /** 通过 Tailscale 访问对端 8765 端口的局域网中继接口（失败返回 null） */
+    private static JSONObject relayJson(String ip, String method, String path, JSONObject body, int timeoutMs) {
+        HttpURLConnection conn = null;
+        try {
+            URL u = new URL("http://" + ip + ":8765" + path);
+            conn = (HttpURLConnection) u.openConnection();
+            conn.setRequestMethod(method);
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Accept", "application/json");
+            if (body != null) {
+                byte[] payload = body.toString().getBytes("UTF-8");
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                conn.setFixedLengthStreamingMode(payload.length);
+                OutputStream os = conn.getOutputStream();
+                try { os.write(payload); os.flush(); } finally { try { os.close(); } catch (Exception ignored) { } }
+            }
+            int code = conn.getResponseCode();
+            InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            if (is == null) return null;
+            StringBuilder sb = new StringBuilder();
+            BufferedReader br = new BufferedReader(new InputStreamReader(is, "UTF-8"));
+            try {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    sb.append(line);
+                    if (sb.length() > 65536) break;
+                }
+            } finally {
+                try { br.close(); } catch (Exception ignored) { }
+            }
+            String raw = sb.toString();
+            if (raw.isEmpty()) return null;
+            return new JSONObject(raw);
+        } catch (Throwable e) {
+            return null;
+        } finally {
+            if (conn != null) { try { conn.disconnect(); } catch (Exception ignored) { } }
+        }
+    }
+
+    /**
+     * 智能远程开机：
+     *   1. 发起者与主机在同一局域网 → 直接发送 Magic Packet；
+     *   2. 不在同一局域网 → 检查缓存的 Tailscale 在线设备，找一台与主机同一局域网的设备代为转发；
+     *   3. 都不满足 → 返回「无设备和电脑在同一局域网」。
+     */
+    private String wakeHostSmart(String macRaw, String broadcastRaw, String portRaw) {
+        JSONObject out = new JSONObject();
+        try {
+            String mac = normalizeMac(macRaw);
+            if (mac.isEmpty()) {
+                out.put("ok", false);
+                out.put("code", "no-mac");
+                out.put("error", "MAC 地址格式不正确");
+                return out.toString();
+            }
+            int port = 9;
+            try {
+                int v = Integer.parseInt(String.valueOf(portRaw).trim());
+                if (v >= 1 && v <= 65535) port = v;
+            } catch (Exception ignored) { }
+            if (prefs == null) prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            List<String> hostLan = new ArrayList<String>();
+            try {
+                JSONArray arr = new JSONArray(prefs.getString(KEY_WOL_LAN, "[]"));
+                for (int i = 0; i < arr.length(); i++) {
+                    String ip = arr.optString(i, "").trim();
+                    if (isValidIpv4(ip) && !hostLan.contains(ip)) hostLan.add(ip);
+                }
+            } catch (Exception ignored) { }
+
+            // 1) 同局域网直接发；没有缓存主机局域网信息时也按旧逻辑直接广播
+            if (hostLan.isEmpty() || isLocalOnSameLan(hostLan)) {
+                JSONObject r = new JSONObject(sendWol(mac, broadcastRaw, String.valueOf(port)));
+                if (r.optBoolean("ok", false)) {
+                    r.put("mode", "lan");
+                    return r.toString();
+                }
+                if (hostLan.isEmpty()) return r.toString();
+            }
+
+            // 2) 在缓存的 Tailscale 在线设备中寻找与主机同一局域网的设备代为转发
+            List<String[]> peers = new ArrayList<String[]>();
+            List<String> seen = new ArrayList<String>();
+            try {
+                JSONArray arr = new JSONArray(prefs.getString(KEY_WOL_PEERS, "[]"));
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject p = arr.optJSONObject(i);
+                    if (p == null) continue;
+                    String ip = p.optString("ip", "").trim();
+                    if (!isValidIpv4(ip) || seen.contains(ip)) continue;
+                    seen.add(ip);
+                    peers.add(new String[]{ ip, p.optString("name", "") });
+                }
+            } catch (Exception ignored) { }
+
+            for (String[] peer : peers) {
+                JSONObject info = relayJson(peer[0], "GET", "/api/wol/relay-info", null, 1600);
+                if (info == null || !info.optBoolean("ok", false)) continue;
+                if (info.has("relay") && !info.optBoolean("relay", true)) continue;
+                List<String> peerLan = new ArrayList<String>();
+                JSONArray pl = info.optJSONArray("lanIps");
+                if (pl != null) {
+                    for (int i = 0; i < pl.length(); i++) {
+                        String ip = pl.optString(i, "").trim();
+                        if (isValidIpv4(ip)) peerLan.add(ip);
+                    }
+                }
+                if (!sameLan3(hostLan, peerLan)) continue;
+                JSONObject body = new JSONObject();
+                body.put("mac", mac);
+                body.put("port", port);
+                JSONObject r = relayJson(peer[0], "POST", "/api/wol/relay", body, 3500);
+                if (r != null && r.optBoolean("ok", false)) {
+                    String relayName = r.optString("relay", "");
+                    if (relayName.isEmpty()) relayName = info.optString("name", "");
+                    if (relayName.isEmpty()) relayName = peer[1];
+                    if (relayName.isEmpty()) relayName = peer[0];
+                    out.put("ok", true);
+                    out.put("mode", "relay");
+                    out.put("mac", mac);
+                    out.put("relay", relayName);
+                    out.put("targets", r.optJSONArray("targets") != null ? r.optJSONArray("targets") : new JSONArray());
+                    out.put("port", r.optInt("port", port));
+                    out.put("packets", r.optInt("packets", 0));
+                    return out.toString();
+                }
+            }
+
+            // 3) 所有在线设备都不与主机在同一局域网
+            out.put("ok", false);
+            out.put("code", "no-lan-peer");
+            out.put("error", "无设备和电脑在同一局域网");
+            return out.toString();
+        } catch (Throwable e) {
+            try {
+                out.put("ok", false);
+                out.put("error", e.getMessage() == null ? "发送失败" : e.getMessage());
+            } catch (Exception ignored) { }
+            return out.toString();
+        }
+    }
+
+    /** 主机离线错误页：智能选择本机直发或经同一局域网的 Tailscale 设备转发，随后延时重连 */
     private void wakeHostFromErrorPage() {
         try {
             if (prefs == null) prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -561,22 +842,29 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "尚未缓存远程开机配置，请先连接主机并在「设置 → 远程开机」保存一次", Toast.LENGTH_LONG).show();
                 return;
             }
-            Toast.makeText(this, "正在从手机发送唤醒数据包…", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "正在寻找与主机同一局域网的设备发送唤醒包…", Toast.LENGTH_SHORT).show();
             final String target = currentUrl != null && !currentUrl.isEmpty() ? currentUrl : "";
             new Thread(new Runnable() {
                 @Override public void run() {
-                    final String res = sendWol(mac, bc, String.valueOf(port));
+                    final String res = wakeHostSmart(mac, bc, String.valueOf(port));
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
                             boolean ok = false;
                             String err = "发送失败";
+                            String mode = "";
+                            String relay = "";
                             try {
                                 JSONObject o = new JSONObject(res);
                                 ok = o.optBoolean("ok", false);
                                 err = o.optString("error", err);
+                                mode = o.optString("mode", "");
+                                relay = o.optString("relay", "");
                             } catch (Exception ignored) { }
                             if (ok) {
-                                Toast.makeText(MainActivity.this, "唤醒包已发送，等待主机开机后自动重连…", Toast.LENGTH_LONG).show();
+                                String tip = "relay".equals(mode)
+                                        ? "已通过设备「" + (relay.isEmpty() ? "局域网中继" : relay) + "」转发唤醒包，等待主机开机后自动重连…"
+                                        : "已从手机发送唤醒包，等待主机开机后自动重连…";
+                                Toast.makeText(MainActivity.this, tip, Toast.LENGTH_LONG).show();
                                 if (webView != null && !target.isEmpty()) {
                                     webView.postDelayed(new Runnable() {
                                         @Override public void run() {
@@ -585,14 +873,14 @@ public class MainActivity extends Activity {
                                     }, 15000);
                                 }
                             } else {
-                                Toast.makeText(MainActivity.this, "唤醒失败：" + err, Toast.LENGTH_LONG).show();
+                                Toast.makeText(MainActivity.this, "开启主机失败：" + err, Toast.LENGTH_LONG).show();
                             }
                         }
                     });
                 }
             }, "firefly-wol").start();
         } catch (Throwable e) {
-            Toast.makeText(this, "唤醒失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "开启主机失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -672,7 +960,7 @@ public class MainActivity extends Activity {
         String wolHtml = "<a class='wake' href='firefly://wake'>开启主机</a>"
                 + "<div class='wolhint'>" + (wolMac.isEmpty()
                     ? "首次使用前需先连接主机一次，并在「设置 → 远程开机」保存配置"
-                    : "将从手机向 " + TextUtils.htmlEncode(wolMac) + " 发送 Wake-on-LAN 唤醒包") + "</div>";
+                    : "同局域网时直接从手机发送唤醒包；否则由与主机同一局域网的在线设备转发（目标 " + TextUtils.htmlEncode(wolMac) + "）") + "</div>";
         String html = "<!doctype html><html><head><meta charset='utf-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
                 + "<style>body{background:#070b16;color:#e8edff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center}"

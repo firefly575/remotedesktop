@@ -10,6 +10,8 @@
  */
 const { app, BrowserWindow, ipcMain, shell, Menu } = require('electron');
 const dgram = require('dgram');
+const http = require('http');
+const { execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -46,7 +48,7 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // ---------------------------------------------------------------- 配置读写
 // 配置文件：{ url: 服务端地址, wol: { mac, broadcast, port } }
 // wol 由玩家端设置页通过 preload 桥保存，用于主机离线时在连接设置页「开启主机」
-const EMPTY_WOL = { mac: '', broadcast: '', port: 9 };
+const EMPTY_WOL = { mac: '', broadcast: '', port: 9, lanIps: [], peers: [] };
 
 function normalizeMac(raw) {
   const s = String(raw == null ? '' : raw).trim().replace(/[^0-9a-fA-F]/g, '').toLowerCase();
@@ -67,10 +69,17 @@ function clampPort(raw) {
 
 function sanitizeWol(raw) {
   const w = (raw && typeof raw === 'object') ? raw : {};
+  const ipList = (arr) => (Array.isArray(arr) ? arr.map((x) => String(x || '').trim()).filter(isValidIpv4) : []);
+  const peerList = Array.isArray(w.peers) ? w.peers.map((p) => ({
+    ip: String((p && p.ip) || '').trim(),
+    name: String((p && p.name) || '').slice(0, 80),
+  })).filter((p) => isValidIpv4(p.ip)) : [];
   return {
     mac: normalizeMac(w.mac),
     broadcast: isValidIpv4(w.broadcast) ? String(w.broadcast).trim() : '',
     port: clampPort(w.port),
+    lanIps: ipList(w.lanIps),
+    peers: peerList,
   };
 }
 
@@ -175,6 +184,188 @@ function sendMagicPacket(wol) {
   });
 }
 
+// ---------------------------------------------------------------- 远程开机：局域网判断 + Tailscale 设备转发
+function ipToInt(ip) {
+  return String(ip || '').split('.').reduce((n, x) => ((n << 8) | (Number(x) & 255)) >>> 0, 0);
+}
+
+/** 本机所有物理网卡（非 VPN/虚拟网卡）的 IPv4 与掩码 */
+function localIpv4List() {
+  const out = [];
+  try {
+    const ifs = os.networkInterfaces() || {};
+    for (const name of Object.keys(ifs)) {
+      if (/tailscale|vethernet|hyper-v|wsl|vmware|virtualbox|vbox|docker|loopback|bluetooth|zerotier|^tun|^tap/i.test(name)) continue;
+      for (const a of ifs[name] || []) {
+        if (!a || a.internal) continue;
+        if (a.family !== 'IPv4' && a.family !== 4) continue;
+        const ip = String(a.address || '').split('%')[0];
+        const mask = String(a.netmask || '').split('%')[0];
+        if (!isValidIpv4(ip) || !isValidIpv4(mask) || /^169\.254\./.test(ip)) continue;
+        out.push({ ip, mask });
+      }
+    }
+  } catch (err) { /* ignore */ }
+  return out;
+}
+
+function listLocalLanIps() {
+  return localIpv4List().map((x) => x.ip);
+}
+
+/** 本机是否与主机在同一局域网（按本机网卡掩码判断主机任一局域网 IP 是否同网段） */
+function isLocalOnSameLan(hostLanIps) {
+  const hosts = Array.isArray(hostLanIps) ? hostLanIps.filter(isValidIpv4) : [];
+  if (!hosts.length) return false;
+  const locals = localIpv4List();
+  for (const l of locals) {
+    const lN = ipToInt(l.ip);
+    const mN = ipToInt(l.mask);
+    if (!mN) continue;
+    for (const h of hosts) {
+      if (((lN & mN) >>> 0) === ((ipToInt(h) & mN) >>> 0)) return true;
+    }
+  }
+  return false;
+}
+
+/** 两个局域网 IP 列表是否属于同一网段（按前三段判断，常见家庭/办公 /24） */
+function sameLanPrefix(aList, bList) {
+  const pref = (ip) => String(ip || '').split('.').slice(0, 3).join('.');
+  const setA = new Set((aList || []).filter(isValidIpv4).map(pref));
+  return (bList || []).filter(isValidIpv4).some((ip) => setA.has(pref(ip)));
+}
+
+/** 读取本机 Tailscale 在线设备（未安装/未登录时返回空数组） */
+function tailscaleOnlinePeersLocal() {
+  const out = [];
+  const candidates = ['tailscale', 'C:\\Program Files\\Tailscale\\tailscale.exe'];
+  for (const exe of candidates) {
+    try {
+      const raw = execFileSync(exe, ['status', '--json'], { timeout: 3500, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const j = JSON.parse(String(raw || '{}'));
+      const map = (j && j.Peer && typeof j.Peer === 'object') ? j.Peer : {};
+      for (const k of Object.keys(map)) {
+        const p = map[k];
+        if (!p || !p.Online) continue;
+        const ip = (Array.isArray(p.TailscaleIPs) ? p.TailscaleIPs : []).find((x) => /^\d{1,3}(\.\d{1,3}){3}$/.test(String(x)));
+        if (ip) out.push({ ip, name: p.HostName || '' });
+      }
+      break;
+    } catch (err) { /* ignore */ }
+  }
+  return out;
+}
+
+function relayHttpJson(ip, method, urlPath, body, timeoutMs) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    try {
+      const payload = body ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+      const req = http.request({
+        host: ip, port: 8765, path: urlPath, method,
+        headers: payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {},
+        timeout: timeoutMs || 2000,
+      }, (res) => {
+        let raw = '';
+        res.setEncoding('utf8');
+        res.on('data', (d) => { raw += d; if (raw.length > 65536) { req.destroy(); finish(null); } });
+        res.on('end', () => {
+          try { finish(JSON.parse(raw)); } catch (err) { finish(null); }
+        });
+      });
+      req.on('timeout', () => { try { req.destroy(); } catch (err) { /* ignore */ } finish(null); });
+      req.on('error', () => finish(null));
+      if (payload) req.write(payload);
+      req.end();
+    } catch (err) { finish(null); }
+  });
+}
+
+/**
+ * 智能远程开机：
+ *   1. 发起者与主机在同一局域网 → 直接发送 Magic Packet；
+ *   2. 不在同一局域网 → 检查 Tailscale 在线设备，找一台与主机同一局域网的设备代为转发；
+ *   3. 都不满足 → 返回「无设备和电脑在同一局域网」。
+ */
+async function wakeHostSmart() {
+  const cfg = loadConfig();
+  const wol = cfg.wol;
+  if (!wol.mac) return { ok: false, code: 'no-mac', error: '尚未缓存主机网卡 MAC，请先连接一次主机并在「设置 → 远程开机」保存配置' };
+  const hostLan = wol.lanIps || [];
+  // 1) 同局域网直接发；没有缓存主机局域网信息时也按旧逻辑直接广播
+  if (!hostLan.length || isLocalOnSameLan(hostLan)) {
+    const r = await sendMagicPacket(wol);
+    return r.ok ? Object.assign({}, r, { mode: 'lan' }) : r;
+  }
+  // 2) 找 Tailscale 在线设备里与主机同局域网的设备转发
+  const candidates = [];
+  const seen = new Set();
+  const addCand = (ip, name) => {
+    if (!isValidIpv4(ip) || seen.has(ip)) return;
+    seen.add(ip);
+    candidates.push({ ip, name: name || '' });
+  };
+  for (const p of tailscaleOnlinePeersLocal()) addCand(p.ip, p.name);
+  for (const p of (wol.peers || [])) addCand(p.ip, p.name);
+  for (const c of candidates) {
+    const info = await relayHttpJson(c.ip, 'GET', '/api/wol/relay-info', null, 1600);
+    if (!info || !info.ok) continue;
+    const peerLan = Array.isArray(info.lanIps) ? info.lanIps.filter(isValidIpv4) : [];
+    if (!sameLanPrefix(hostLan, peerLan)) continue;
+    const r = await relayHttpJson(c.ip, 'POST', '/api/wol/relay', { mac: wol.mac, port: wol.port }, 3500);
+    if (r && r.ok) {
+      return {
+        ok: true, mode: 'relay', mac: wol.mac, port: r.port || wol.port,
+        relay: r.relay || info.name || c.name || c.ip,
+        targets: Array.isArray(r.targets) ? r.targets : [],
+        packets: r.packets || 0,
+      };
+    }
+  }
+  return { ok: false, code: 'no-lan-peer', error: '无设备和电脑在同一局域网' };
+}
+
+/** 作为局域网中继的 HTTP 服务（监听 8765）：供 Tailscale 上其他设备请求本机代为发送 Magic Packet */
+function startRelayServer() {
+  try {
+    const srv = http.createServer((req, res) => {
+      const send = (code, obj) => {
+        try {
+          res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(obj));
+        } catch (err) { /* ignore */ }
+      };
+      let pathname = '';
+      try { pathname = new URL(req.url, 'http://relay.local').pathname; } catch (err) { pathname = ''; }
+      if (req.method === 'GET' && pathname === '/api/wol/relay-info') {
+        return send(200, { ok: true, relay: true, name: os.hostname(), lanIps: listLocalLanIps() });
+      }
+      if (req.method === 'POST' && pathname === '/api/wol/relay') {
+        let raw = '';
+        req.on('data', (d) => { raw += d; if (raw.length > 4096) { try { req.destroy(); } catch (err) { /* ignore */ } } });
+        req.on('end', async () => {
+          try {
+            const b = JSON.parse(raw || '{}');
+            const mac = normalizeMac(b && b.mac);
+            if (!mac) return send(400, { error: 'MAC 地址格式不正确' });
+            const r = await sendMagicPacket({ mac, broadcast: detectBroadcast(), port: clampPort(b && b.port) });
+            if (r.ok) return send(200, { ok: true, relay: os.hostname(), mac, targets: r.targets, port: r.port, packets: r.packets });
+            return send(500, { error: r.error || '转发失败' });
+          } catch (err) {
+            send(500, { error: String((err && err.message) || err) });
+          }
+        });
+        return;
+      }
+      send(404, { error: 'not found' });
+    });
+    srv.on('error', () => { /* 端口被占用（例如本机同时运行 FIREFLY 主机服务端）时忽略 */ });
+    srv.listen(8765, () => { /* relay ready */ });
+  } catch (err) { /* ignore */ }
+}
+
 function normalizeUrl(input) {
   let u = (input || '').trim();
   if (!u) return '';
@@ -213,7 +404,7 @@ function createMainWindow(url) {
     if (!isMainFrame) return;
     // 主文档加载失败（服务端不可达）→ 切到设置页
     if (code === -102 || code === -105 || code === -106 || code === -118 || code === -324) {
-      showSetup('无法连接主机：请检查服务端地址与 Tailscale 连接；若主机已关机且已开启 Wake-on-LAN，可点「开启主机」从本机局域网唤醒。');
+      showSetup('无法连接主机：请检查服务端地址与 Tailscale 连接；若主机已关机且已开启 Wake-on-LAN，可点「开启主机」发送唤醒包（同局域网直接发送，否则由同一局域网内的在线设备转发）。');
     }
   });
 
@@ -249,15 +440,20 @@ ipcMain.handle('save-url', (event, rawUrl) => {
 });
 
 // 玩家端设置页读到主机 /api/wol 后通过桥接保存到这里，主机离线时「开启主机」可直接使用
-ipcMain.handle('save-wol', (event, mac, broadcast, port) => {
-  const wol = sanitizeWol({ mac, broadcast, port });
+ipcMain.handle('save-wol', (event, mac, broadcast, port, extra) => {
+  const cur = loadConfig().wol || {};
+  const merged = {
+    mac, broadcast, port,
+    lanIps: (extra && Array.isArray(extra.lanIps)) ? extra.lanIps : cur.lanIps,
+    peers: (extra && Array.isArray(extra.peers)) ? extra.peers : cur.peers,
+  };
+  const wol = sanitizeWol(merged);
   const saved = saveConfig({ wol });
   return { ok: !!saved, wol: saved ? saved.wol : wol };
 });
 
 ipcMain.handle('wake-host', async () => {
-  const cfg = loadConfig();
-  return sendMagicPacket(cfg.wol);
+  return wakeHostSmart();
 });
 
 ipcMain.handle('reconnect', () => {
@@ -317,6 +513,7 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     buildMenu();
+    startRelayServer();
     const cfg = loadConfig();
     createMainWindow(cfg.url);
   });

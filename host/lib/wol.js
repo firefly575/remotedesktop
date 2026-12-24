@@ -111,6 +111,7 @@ function effectiveConfig(cfg) {
     iface: detected.iface || '',
     ip: detected.ip || '',
     enabled: c.enabled !== false,
+    relay: c.relay !== false,
   };
 }
 
@@ -123,6 +124,13 @@ function clampPort(raw) {
 /** 对外（玩家端/管理台）公开的 WOL 信息：不包含任何密钥类数据 */
 function publicInfo(cfg) {
   const e = effectiveConfig(cfg);
+  let lanIps = [];
+  try {
+    lanIps = listCandidates()
+      .filter((x) => !x.virtual && x.ip)
+      .map((x) => x.ip)
+      .filter((ip, i, arr) => arr.indexOf(ip) === i);
+  } catch (_) { /* ignore */ }
   return {
     enabled: e.enabled,
     mac: e.mac,
@@ -132,6 +140,9 @@ function publicInfo(cfg) {
     broadcastSource: e.broadcastSource,
     detectedBroadcast: e.detectedBroadcast,
     port: e.port,
+    ip: e.ip || (lanIps[0] || ''),
+    lanIps,
+    relay: e.relay !== false,
   };
 }
 

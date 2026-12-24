@@ -7,7 +7,7 @@ contextBridge.exposeInMainWorld('cloudplay', {
   saveUrl: (url) => ipcRenderer.invoke('save-url', url),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
   // 远程开机（Wake-on-LAN）：保存主机网卡信息 / 从本机发送 Magic Packet / 重新连接主机
-  saveWolConfig: (mac, broadcast, port) => ipcRenderer.invoke('save-wol', mac, broadcast, port),
+  saveWolConfig: (mac, broadcast, port, extra) => ipcRenderer.invoke('save-wol', mac, broadcast, port, extra),
   wakeHost: () => ipcRenderer.invoke('wake-host'),
   reconnect: () => ipcRenderer.invoke('reconnect'),
 });
