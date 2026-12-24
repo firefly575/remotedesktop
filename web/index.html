@@ -24,6 +24,7 @@
         </div>
       </div>
       <div class="topbar-right">
+        <button class="btn ghost sm topbar-settings" id="btnHomeConn" title="选择连接方式：自动 / Tailscale / 内网">连接：自动</button>
         <button class="btn ghost sm topbar-settings" id="btnHomeStream" title="调整传输画质与帧率">画质</button>
         <div class="host-pill" id="hostPill"><span class="dot"></span><span id="hostPillText">正在连接主机…</span></div>
       </div>
@@ -324,6 +325,34 @@
       <div class="modal-actions">
         <button class="btn ghost" id="streamCancel">取消</button>
         <button class="btn primary" id="streamApply">应用并重连</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 连接方式（首页快捷入口） ================= -->
+  <div class="modal" id="connModal" hidden>
+    <div class="modal-card stream-card">
+      <h3>选择连接方式</h3>
+      <p class="modal-sub">选择玩家端连接主机的线路；切换后会按新线路重新连接。同一 Wi-Fi 下推荐「内网」，外网用「Tailscale」。</p>
+      <div class="setting-group">
+        <div class="setting-label"><span>线路</span><span class="setting-hint" id="connModalHint">自动选择线路</span></div>
+        <div class="keymode-grid" id="connModalOpts">
+          <button class="keymode-card active" data-cmode="auto" type="button">
+            <span class="keymode-name">自动</span>
+            <span class="keymode-desc">同一内网时优先直连，否则走 Tailscale</span>
+          </button>
+          <button class="keymode-card" data-cmode="ts" type="button">
+            <span class="keymode-name">Tailscale</span>
+            <span class="keymode-desc">始终通过 Tailscale 组网连接</span>
+          </button>
+          <button class="keymode-card" data-cmode="lan" type="button">
+            <span class="keymode-name">内网</span>
+            <span class="keymode-desc">同一 Wi-Fi 下局域网直连主机，不经过 Tailscale</span>
+          </button>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn ghost" id="connCancel">关闭</button>
       </div>
     </div>
   </div>

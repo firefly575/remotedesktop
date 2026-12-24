@@ -17,7 +17,8 @@
     video: $('remoteVideo'), touchLayer: $('touchLayer'), virtualCursor: $('virtualCursor'),
     uacBanner: $('uacBanner'), uacBannerText: $('uacBannerText'),
     btnBack: $('btnBack'), hudGameName: $('hudGameName'), hudStats: $('hudStats'),
-    btnHomeStream: $('btnHomeStream'),
+    btnHomeStream: $('btnHomeStream'), btnHomeConn: $('btnHomeConn'),
+    connModal: $('connModal'), connModalOpts: $('connModalOpts'), connModalHint: $('connModalHint'), connCancel: $('connCancel'),
     btnSettings: $('btnSettings'), settingsModal: $('settingsModal'), btnSettingsClose: $('btnSettingsClose'),
     keyModeOpts: $('keyModeOpts'),
     connModeOpts: $('connModeOpts'), connModeHint: $('connModeHint'),
@@ -104,6 +105,8 @@
     homeTab: 'games',
     videoStarted: false, currentGame: null, currentMode: 'game',
     rightMode: false, touchId: null, secondTouchId: null, twoFingerHandled: false,
+    // 常规（远程控制）模式：长按锁定鼠标左键（拖拽锁定），手指可抬起重新落点继续拖，轻点松开
+    dragTimer: null, dragLock: false,
     keysDown: new Set(), wakeLock: null, textModalOpen: false,
     fullscreenOn: false,
     streamModalOpen: false, streamApplying: false, streamDraft: null, streamReloadAt: 0,
@@ -251,18 +254,24 @@
       clearTimeout(timer);
     }
   }
+  function connModeLabel(mode) {
+    return mode === 'lan' ? '内网' : mode === 'ts' ? 'Tailscale' : '自动';
+  }
   function updateConnModeUI() {
-    if (els.connModeOpts) {
-      els.connModeOpts.querySelectorAll('.keymode-card').forEach((c) => {
+    for (const box of [els.connModeOpts, els.connModalOpts]) {
+      if (!box) continue;
+      box.querySelectorAll('.keymode-card').forEach((c) => {
         c.classList.toggle('active', c.dataset.cmode === state.connMode);
       });
     }
-    if (els.connModeHint) {
-      if (isLanHost()) els.connModeHint.textContent = `当前：内网直连 ${location.hostname}`;
-      else if (isDirectHost()) els.connModeHint.textContent = '当前：直连主机';
-      else if (state.lanUrls && state.lanUrls.length) els.connModeHint.textContent = '当前：Tailscale（已发现内网地址）';
-      else els.connModeHint.textContent = '当前：Tailscale';
-    }
+    let hint;
+    if (isLanHost()) hint = `当前：内网直连 ${location.hostname}`;
+    else if (isDirectHost()) hint = '当前：直连主机';
+    else if (state.lanUrls && state.lanUrls.length) hint = '当前：Tailscale（已发现内网地址）';
+    else hint = '当前：Tailscale';
+    if (els.connModeHint) els.connModeHint.textContent = hint;
+    if (els.connModalHint) els.connModalHint.textContent = hint;
+    if (els.btnHomeConn) els.btnHomeConn.textContent = '连接：' + connModeLabel(state.connMode);
   }
   async function maybeAutoSwitchLan(ping) {
     if (isDirectHost()) return false;
@@ -923,6 +932,8 @@
     state.gpLook = null;
     state.lastTap = null;
     state.dblPending = null;
+    clearTimeout(state.dragTimer); state.dragTimer = null;
+    state.dragLock = false;
     setUacState(false);
   }
 
@@ -2316,6 +2327,23 @@
       return;
     }
 
+    // 拖拽锁定中：不发送新的按下，手指滑动只移动光标（左键保持按下）；轻点一次松开左键
+    if (state.dragLock) {
+      if (state.touchId == null) {
+        state.touchId = e.pointerId;
+        state.touchMoved = false;
+        state.touchDownAt = performance.now();
+        state.touchStartX = e.clientX;
+        state.touchStartY = e.clientY;
+        const [x, y] = normFromEvent(e);
+        moveTo(x, y);
+        showVirtualCursor(x, y);
+        try { layer.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      }
+      e.preventDefault();
+      return;
+    }
+
     if (state.touchId == null) {
       const now = performance.now();
       const [x, y] = normFromEvent(e);
@@ -2330,9 +2358,13 @@
         // 双击的第二下：先不发第二下的落点，直接在第一下的精确坐标补发一次点击，
         // 让电脑把两次点击识别为双击（Windows 双击要求两次位置几乎完全重合）。
         sendInput({ t: 'm', a: 'down', x: lt.nx, y: lt.ny, b: 0 });
-        setTimeout(() => sendInput({ t: 'm', a: 'up', x: lt.nx, y: lt.ny, b: 0 }), 40);
+        const dbl = { pointerId: e.pointerId, nx: lt.nx, ny: lt.ny, upFired: false, upTimer: 0 };
+        dbl.upTimer = setTimeout(() => {
+          if (state.dblPending === dbl) dbl.upFired = true;
+          sendInput({ t: 'm', a: 'up', x: lt.nx, y: lt.ny, b: 0 });
+        }, 40);
         state.lastTap = null;
-        state.dblPending = { pointerId: e.pointerId };
+        state.dblPending = dbl;
         try { layer.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
         e.preventDefault();
         return;
@@ -2340,6 +2372,17 @@
       moveTo(x, y);
       showVirtualCursor(x, y);
       sendInput({ t: 'm', a: 'down', x, y, b: 0 });
+      // 常规模式长按 500ms 且手指未移动 → 进入「拖拽锁定」：左键保持按下，
+      // 手指可以抬起来重新落点继续拖（解决手机手指挡住目标、标题栏太窄抓不准的问题），轻点屏幕松开
+      clearTimeout(state.dragTimer);
+      state.dragTimer = setTimeout(() => {
+        state.dragTimer = null;
+        if (state.view !== 'player' || state.keyMode === 'game') return;
+        if (state.touchId !== e.pointerId || state.touchMoved || state.dragLock) return;
+        state.dragLock = true;
+        try { if (navigator.vibrate) navigator.vibrate(30); } catch (err) { /* ignore */ }
+        showToast('拖拽锁定：已按住鼠标左键，滑动移动，轻点屏幕松开', 3200);
+      }, 500);
       try { layer.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
     } else if (state.secondTouchId == null && !state.twoFingerHandled) {
       // 双指轻触 = 右键
@@ -2361,15 +2404,24 @@
       return;
     }
     if (state.dblPending && e.pointerId === state.dblPending.pointerId) {
-      // 双击的第二下按住并拖动：当作普通拖拽，从当前位置补发按下
+      // 双击的第二下按住并拖动：当作普通拖拽。按下点必须是第一次轻点的位置（用户瞄准的标题栏/文字起点），
+      // 不能等手指移动 12px 再按——高分辨率桌面缩到手机上后，移动 12px 光标早已离开标题栏，窗口就拖不动了。
       if (Math.hypot(e.clientX - state.touchStartX, e.clientY - state.touchStartY) > 12) {
         const [x, y] = normFromEvent(e);
+        const d = state.dblPending;
         state.dblPending = null;
+        // 取消 40ms 后自动抬起的定时器，否则会把刚开始的拖拽又松开
+        clearTimeout(d.upTimer);
         state.touchMoved = true;
         state.touchDownAt = performance.now();
+        if (d.upFired) {
+          // 第二下点击已经完整发出（按下+抬起）：重新在第一次落点按下，抓住用户瞄准的标题栏/文字起点
+          moveTo(d.nx, d.ny);
+          sendInput({ t: 'm', a: 'down', x: d.nx, y: d.ny, b: 0 });
+        }
+        // 若第二下点击还没抬起：左键仍按在第一次落点上，直接沿用这次按下作为拖拽起点
         moveTo(x, y);
         showVirtualCursor(x, y);
-        sendInput({ t: 'm', a: 'down', x, y, b: 0 });
       }
       return;
     }
@@ -2391,7 +2443,10 @@
       return;
     }
     if (e.pointerId === state.touchId) {
-      if (Math.hypot(e.clientX - state.touchStartX, e.clientY - state.touchStartY) > 10) state.touchMoved = true;
+      if (Math.hypot(e.clientX - state.touchStartX, e.clientY - state.touchStartY) > 10) {
+        state.touchMoved = true;
+        if (state.dragTimer) { clearTimeout(state.dragTimer); state.dragTimer = null; }
+      }
       const [x, y] = normFromEvent(e);
       moveTo(x, y);
       showVirtualCursor(x, y);
@@ -2408,6 +2463,26 @@
         lastPointer.x = x; lastPointer.y = y;
         sendInput({ t: 'm', a: 'up', x, y, b: e.button });
       }
+      return;
+    }
+    if (state.dragTimer) { clearTimeout(state.dragTimer); state.dragTimer = null; }
+    // 拖拽锁定中抬手：不自动松开左键（可以把手指抬起来重新落点继续拖），轻点一次才松开左键
+    if (state.dragLock) {
+      if (e.pointerId === state.touchId) {
+        const [x, y] = normFromEvent(e);
+        lastPointer.x = x; lastPointer.y = y;
+        const wasTap = e.type === 'pointerup' && !state.touchMoved && performance.now() - state.touchDownAt < 400;
+        state.touchId = null;
+        if (wasTap) {
+          moveTo(x, y);
+          sendInput({ t: 'm', a: 'up', x, y, b: 0 });
+          state.dragLock = false;
+          showToast('已松开鼠标左键', 1600);
+        }
+      } else if (e.pointerId === state.secondTouchId) {
+        state.secondTouchId = null;
+      }
+      if (state.touchId == null && state.secondTouchId == null) state.twoFingerHandled = false;
       return;
     }
     if (state.keyMode === 'game' && state.gpLook && e.pointerId === state.gpLook.pointerId) {
@@ -2439,6 +2514,7 @@
     }
     if (state.dblPending && e.pointerId === state.dblPending.pointerId) {
       // 双击第二下抬手：第二下点击已在按下时补发，这里只清理状态
+      clearTimeout(state.dblPending.upTimer);
       state.dblPending = null;
       state.touchId = null;
       if (state.secondTouchId == null) state.twoFingerHandled = false;
@@ -2916,20 +2992,27 @@
     btn.addEventListener('contextmenu', (e) => e.preventDefault());
   });
 
-  // ---------------- 连接方式：自动 / 内网直连 / Tailscale
-  els.connModeOpts.addEventListener('click', (e) => {
-    const card = e.target.closest('.keymode-card');
-    if (!card || card.disabled) return;
-    const mode = card.dataset.cmode;
+  // ---------------- 连接方式：自动 / Tailscale / 内网直连（设置面板 + 首页「连接」按钮共用）
+  function closeConnModal() {
+    if (els.connModal) els.connModal.hidden = true;
+  }
+  function openConnModal() {
+    closeSettings();
+    updateConnModeUI();
+    if (els.connModal) els.connModal.hidden = false;
+  }
+  function switchConnMode(mode) {
     if (mode !== 'auto' && mode !== 'lan' && mode !== 'ts') return;
     state.connMode = mode;
     try { localStorage.setItem('cp_conn_mode', mode); } catch (err) { /* ignore */ }
+    closeConnModal();
+    closeSettings();
     const lan = state.lanUrls || [];
     if (mode === 'ts') {
       updateConnModeUI();
       if (isDirectHost()) {
         const ts = tsHomeUrl(null);
-        if (ts) { saveTsUrl(ts); closeSettings(); location.replace(withConnParam(ts, 'ts')); return; }
+        if (ts) { saveTsUrl(ts); location.replace(withConnParam(ts, 'ts')); return; }
         showToast('未找到 Tailscale 地址，请确认主机 Tailscale 在线', 2800);
       } else {
         showToast('已切换为 Tailscale 连接', 2200);
@@ -2942,7 +3025,6 @@
       clearLanCooldown();
       saveTsUrl(tsHomeUrl(null));
       updateConnModeUI();
-      closeSettings();
       location.replace(withConnParam(lan[0], 'lan'));
       return;
     }
@@ -2952,16 +3034,33 @@
     updateConnModeUI();
     if (isDirectHost()) {
       const ts = tsHomeUrl(null);
-      if (ts) { saveTsUrl(ts); closeSettings(); location.replace(withConnParam(ts, 'auto')); return; }
+      if (ts) { saveTsUrl(ts); location.replace(withConnParam(ts, 'auto')); return; }
     }
     showToast('已切换为自动选择线路', 2000);
-  });
+  }
+  for (const box of [els.connModeOpts, els.connModalOpts]) {
+    if (!box) continue;
+    box.addEventListener('click', (e) => {
+      const card = e.target.closest('.keymode-card');
+      if (!card || card.disabled) return;
+      switchConnMode(card.dataset.cmode);
+    });
+  }
+  if (els.btnHomeConn) els.btnHomeConn.addEventListener('click', openConnModal);
+  if (els.connCancel) els.connCancel.addEventListener('click', closeConnModal);
+  if (els.connModal) els.connModal.addEventListener('pointerdown', (e) => { if (e.target === els.connModal) closeConnModal(); });
 
   els.keyModeOpts.addEventListener('click', (e) => {
     const card = e.target.closest('.keymode-card');
     if (!card || card.disabled) return;
     const mode = card.dataset.mode === 'game' ? 'game' : 'normal';
     if (mode === state.keyMode) return;
+    // 切到游戏模式前，若正处于拖拽锁定先松开左键，避免按键卡住
+    if (state.dragLock) {
+      state.dragLock = false;
+      clearTimeout(state.dragTimer); state.dragTimer = null;
+      sendInput({ t: 'm', a: 'up', x: lastPointer.x, y: lastPointer.y, b: 0 });
+    }
     state.keyMode = mode;
     try { localStorage.setItem('cp_key_mode', mode); } catch (err) { /* ignore */ }
     applyKeyModeUI();
