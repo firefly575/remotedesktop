@@ -24,8 +24,6 @@
         </div>
       </div>
       <div class="topbar-right">
-        <button class="btn ghost sm topbar-settings" id="btnHomeConn" title="选择连接方式：自动 / Tailscale / 内网">连接：自动</button>
-        <button class="btn ghost sm topbar-settings" id="btnHomeStream" title="调整传输画质与帧率">画质</button>
         <div class="host-pill" id="hostPill"><span class="dot"></span><span id="hostPillText">正在连接主机…</span></div>
       </div>
     </header>
@@ -34,6 +32,7 @@
       <nav class="home-tabs" id="homeTabs" role="tablist" aria-label="功能切换">
         <button class="home-tab active" id="tabBtnGames" role="tab" aria-selected="true" aria-controls="tabGames" data-tab="games">游戏</button>
         <button class="home-tab" id="tabBtnDesktop" role="tab" aria-selected="false" aria-controls="tabDesktop" data-tab="desktop">远程控制</button>
+        <button class="home-tab" id="tabBtnSettings" role="tab" aria-selected="false" aria-controls="tabSettings" data-tab="settings">设置</button>
       </nav>
 
       <section class="tab-panel" id="tabGames" role="tabpanel" aria-labelledby="tabBtnGames">
@@ -97,6 +96,120 @@
           </div>
           <div class="desktop-preview">
             <img class="desktop-shot" src="/assets/desktop-preview.webp" alt="远程控制预览">
+          </div>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tabSettings" role="tabpanel" aria-labelledby="tabBtnSettings" hidden>
+        <div class="set-head">
+          <div>
+            <span class="desktop-kicker">SETTINGS</span>
+            <h2>设置</h2>
+          </div>
+          <span class="set-head-hint">连接方式、传输画质、命令指示符与远程开机</span>
+        </div>
+
+        <div class="set-panel">
+          <div class="set-card">
+            <div class="set-card-head">
+              <div>
+                <h3>连接方式</h3>
+                <p class="set-card-sub">选择玩家端连接主机的线路；切换后会按新线路重新连接。同一 Wi-Fi 下推荐「内网直连」，外网用「Tailscale」。</p>
+              </div>
+              <span class="set-pill" id="homeConnModeHint">自动选择线路</span>
+            </div>
+            <div class="keymode-grid" id="homeConnModeOpts" role="radiogroup" aria-label="连接方式">
+              <button class="keymode-card" data-cmode="auto" type="button">
+                <span class="keymode-name">自动</span>
+                <span class="keymode-desc">同一内网时优先直连，否则走 Tailscale</span>
+              </button>
+              <button class="keymode-card" data-cmode="lan" type="button">
+                <span class="keymode-name">内网直连</span>
+                <span class="keymode-desc">同一 Wi-Fi 下局域网直连主机，不经过 Tailscale</span>
+              </button>
+              <button class="keymode-card" data-cmode="ts" type="button">
+                <span class="keymode-name">Tailscale</span>
+                <span class="keymode-desc">始终通过 Tailscale 组网连接</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="set-card">
+            <div class="set-card-head">
+              <div>
+                <h3>传输画质与帧率</h3>
+                <p class="set-card-sub">调整主机的画面分辨率、帧率与码率上限；保存后编码器实时重配，正在串流的画面会自动重连。</p>
+              </div>
+            </div>
+            <div class="setting-group">
+              <div class="setting-label"><span>画质</span><span class="setting-hint">分辨率 + 推荐码率</span></div>
+              <div class="opt-grid" id="qualityOpts"></div>
+            </div>
+            <div class="setting-group">
+              <div class="setting-label"><span>帧率</span><span class="setting-hint">画面每秒帧数</span></div>
+              <div class="opt-grid fps-grid" id="fpsOpts"></div>
+            </div>
+            <div class="setting-group">
+              <div class="setting-label"><span>码率上限</span><b id="streamBrLabel">6000 kbps</b></div>
+              <input type="range" id="streamBr" class="stream-range" min="1000" max="15000" step="500" value="6000" aria-label="码率上限">
+            </div>
+            <div class="stream-note" id="streamNote">当前：—</div>
+            <div class="set-actions">
+              <button class="btn ghost sm" id="streamRefresh" type="button">重新读取主机设置</button>
+              <button class="btn primary sm" id="streamApply" type="button">保存设置</button>
+            </div>
+          </div>
+
+          <div class="set-card">
+            <div class="set-card-head">
+              <div>
+                <h3>命令指示符</h3>
+              </div>
+            </div>
+            <div class="term-launch-grid">
+              <button class="term-launch" id="btnTermPowerShell" type="button">
+                <span class="term-launch-ico">PS</span>
+                <span class="term-launch-text"><b>PowerShell</b><small>支持对象管道与脚本命令</small></span>
+                <span class="term-launch-arrow" aria-hidden="true">›</span>
+              </button>
+              <button class="term-launch" id="btnTermCmd" type="button">
+                <span class="term-launch-ico">C:</span>
+                <span class="term-launch-text"><b>CMD 命令提示符</b><small>传统批处理与系统命令</small></span>
+                <span class="term-launch-arrow" aria-hidden="true">›</span>
+              </button>
+            </div>
+            <div class="set-inline-note" id="termHomeHint">正在检测主机终端状态…</div>
+          </div>
+
+          <div class="set-card">
+            <div class="set-card-head">
+              <div>
+                <h3>远程开机</h3>
+                <p class="set-card-sub">通过 Wake-on-LAN 向主机网卡发送 Magic Packet。需在主机主板 BIOS 开启网络唤醒，并使用有线网卡。</p>
+              </div>
+              <span class="set-pill" id="wolStatePill">检测中…</span>
+            </div>
+            <div class="wol-form">
+              <label class="wol-field">
+                <span>目标网卡 MAC 地址</span>
+                <input id="wolMac" type="text" placeholder="留空 = 自动探测主机主网卡" autocomplete="off" spellcheck="false" maxlength="40">
+              </label>
+              <div class="wol-row">
+                <label class="wol-field">
+                  <span>广播地址（可选）</span>
+                  <input id="wolBroadcast" type="text" inputmode="decimal" placeholder="留空 = 自动识别网段" autocomplete="off" spellcheck="false" maxlength="40">
+                </label>
+                <label class="wol-field wol-field-sm">
+                  <span>UDP 端口</span>
+                  <input id="wolPort" type="number" inputmode="numeric" min="1" max="65535" step="1" value="9" autocomplete="off">
+                </label>
+              </div>
+            </div>
+            <div class="set-actions">
+              <button class="btn ghost sm" id="wolSave" type="button">保存配置</button>
+              <button class="btn primary sm" id="wolWake" type="button">唤醒主机</button>
+            </div>
+            <div class="set-inline-note" id="wolHint">正在读取主机远程开机配置…</div>
           </div>
         </div>
       </section>
@@ -336,59 +449,6 @@
     </div>
   </div>
 
-  <!-- ================= 传输画质与帧率 ================= -->
-  <div class="modal" id="streamModal" hidden>
-    <div class="modal-card stream-card">
-      <h3>传输画质与帧率</h3>
-      <p class="modal-sub">调整主机的画面分辨率、帧率与码率上限；应用后编码器会实时重配，正在串流的画面自动重连。</p>
-      <div class="setting-group">
-        <div class="setting-label"><span>画质</span><span class="setting-hint">分辨率 + 推荐码率</span></div>
-        <div class="opt-grid" id="qualityOpts"></div>
-      </div>
-      <div class="setting-group">
-        <div class="setting-label"><span>帧率</span><span class="setting-hint">画面每秒帧数</span></div>
-        <div class="opt-grid fps-grid" id="fpsOpts"></div>
-      </div>
-      <div class="setting-group">
-        <div class="setting-label"><span>码率上限</span><b id="streamBrLabel">6000 kbps</b></div>
-        <input type="range" id="streamBr" class="stream-range" min="1000" max="15000" step="500" value="6000">
-      </div>
-      <div class="stream-note" id="streamNote">当前：—</div>
-      <div class="modal-actions">
-        <button class="btn ghost" id="streamCancel">取消</button>
-        <button class="btn primary" id="streamApply">应用并重连</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- ================= 连接方式（首页快捷入口） ================= -->
-  <div class="modal" id="connModal" hidden>
-    <div class="modal-card stream-card">
-      <h3>选择连接方式</h3>
-      <p class="modal-sub">选择玩家端连接主机的线路；切换后会按新线路重新连接。同一 Wi-Fi 下推荐「内网」，外网用「Tailscale」。</p>
-      <div class="setting-group">
-        <div class="setting-label"><span>线路</span><span class="setting-hint" id="connModalHint">自动选择线路</span></div>
-        <div class="keymode-grid" id="connModalOpts">
-          <button class="keymode-card active" data-cmode="auto" type="button">
-            <span class="keymode-name">自动</span>
-            <span class="keymode-desc">同一内网时优先直连，否则走 Tailscale</span>
-          </button>
-          <button class="keymode-card" data-cmode="ts" type="button">
-            <span class="keymode-name">Tailscale</span>
-            <span class="keymode-desc">始终通过 Tailscale 组网连接</span>
-          </button>
-          <button class="keymode-card" data-cmode="lan" type="button">
-            <span class="keymode-name">内网</span>
-            <span class="keymode-desc">同一 Wi-Fi 下局域网直连主机，不经过 Tailscale</span>
-          </button>
-        </div>
-      </div>
-      <div class="modal-actions">
-        <button class="btn ghost" id="connCancel">关闭</button>
-      </div>
-    </div>
-  </div>
-
   <!-- ================= 下载电脑文件（浏览主机目录） ================= -->
   <div class="modal" id="fileModal" hidden>
     <div class="modal-card file-card">
@@ -407,6 +467,61 @@
         <button class="btn primary sm" id="fileDownloadBtn" disabled>下载到手机</button>
       </div>
       <div class="file-tip">单击选中文件后点「下载到手机」，或双击（连续轻点两下）文件直接下载。文件会保存到手机默认下载目录（安卓为内部存储的 Download 文件夹）。</div>
+    </div>
+  </div>
+
+  <!-- ================= 命令指示符（独立终端页面） ================= -->
+  <div id="termView" class="term-view" hidden aria-label="命令指示符">
+    <header class="term-head">
+      <button class="term-icon-btn" id="termBack" type="button" title="返回设置" aria-label="返回设置">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </button>
+      <div class="term-title" id="termTitle">命令指示符</div>
+      <div class="term-head-actions">
+        <button class="term-shell-pill" id="termShellSwitch" type="button" title="切换 CMD / PowerShell">PowerShell</button>
+        <button class="term-icon-btn" id="termHideBar" type="button" title="收起工具栏" aria-label="收起工具栏">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
+        </button>
+      </div>
+    </header>
+    <div class="term-status" id="termStatus" hidden>
+      <span id="termStatusText"></span>
+      <button class="term-status-btn" id="termReconnect" type="button" hidden>重连</button>
+    </div>
+    <div class="term-screen" id="termScreen">
+      <pre class="term-output" id="termOutput"></pre>
+      <div class="term-inputline" id="termInputLine">
+        <span class="term-prompt" id="termPrompt"></span><span class="term-input-text" id="termInputBefore"></span><span class="term-caret" id="termCaret" aria-hidden="true"></span><span class="term-input-text" id="termInputAfter"></span>
+      </div>
+    </div>
+    <input class="term-kbd" id="termKbd" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="send" inputmode="text" aria-label="终端命令输入">
+    <div class="term-sheet" id="termSheet" hidden>
+      <div class="term-sheet-head">
+        <b>历史命令</b>
+        <div class="term-sheet-actions">
+          <button class="term-sheet-btn" id="termHistoryClear" type="button">清空</button>
+          <button class="term-sheet-btn" id="termSheetClose" type="button">完成</button>
+        </div>
+      </div>
+      <div class="term-sheet-list" id="termHistoryList"></div>
+    </div>
+    <div class="term-toolbar" id="termToolbar" role="toolbar" aria-label="终端快捷键">
+      <button class="term-key" data-termkey="up" type="button" title="上一条命令" aria-label="上一条命令">↑</button>
+      <button class="term-key" data-termkey="down" type="button" title="下一条命令" aria-label="下一条命令">↓</button>
+      <button class="term-key" data-termkey="left" type="button" title="光标左移" aria-label="光标左移">←</button>
+      <button class="term-key" data-termkey="right" type="button" title="光标右移" aria-label="光标右移">→</button>
+      <button class="term-key term-key-wide" data-termkey="ctrlc" type="button" title="中断当前命令">Ctrl+C</button>
+      <button class="term-key" data-termkey="ctrl" type="button" title="Ctrl 组合键">Ctrl</button>
+      <span class="term-toolbar-sep" aria-hidden="true"></span>
+      <button class="term-tool" id="termHistoryBtn" type="button" title="历史命令" aria-label="历史命令">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H6l-3 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/><path d="M8.5 10.5h7M8.5 14h4.5"/></svg>
+      </button>
+      <button class="term-tool" id="termKeyboardBtn" type="button" title="呼出键盘" aria-label="呼出键盘">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M6 9.5h.01M9.5 9.5h.01M13 9.5h.01M16.5 9.5h.01M7 12.8h.01M10.5 12.8h.01M14 12.8h.01M17 12.8h.01M8 15.6h8"/></svg>
+      </button>
+      <button class="term-tool" id="termCollapseBtn" type="button" title="收起工具栏" aria-label="收起工具栏">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
+      </button>
     </div>
   </div>
 

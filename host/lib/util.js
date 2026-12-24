@@ -66,6 +66,31 @@ const DEFAULT_CONFIG = {
     gameOnly: true,
     wsPort: 0,
   },
+  // 命令指示符：玩家端独立的终端页面（只走 WebSocket 文本，不抓取主机画面）
+  //   enabled         总开关，false=完全关闭
+  //   allowCmd        是否允许 CMD（cmd.exe）
+  //   allowPowerShell 是否允许 PowerShell
+  //   cwd             起始工作目录；留空 = 当前用户主目录
+  //   maxSessions     同时允许的终端会话数（1~8），默认 4
+  //   idleTimeoutMs   空闲自动断开时间（毫秒），默认 15 分钟
+  terminal: {
+    enabled: true,
+    allowCmd: true,
+    allowPowerShell: true,
+    cwd: '',
+    maxSessions: 4,
+    idleTimeoutMs: 15 * 60 * 1000,
+  },
+  // 远程开机（Wake-on-LAN）：手机端发送 Magic Packet 唤醒主机
+  //   mac       目标网卡 MAC；留空 = 自动探测本机主网卡 MAC
+  //   broadcast 广播地址；留空 = 自动使用主网卡所在网段的广播地址（同时发 255.255.255.255）
+  //   port      UDP 端口，默认 9
+  wol: {
+    enabled: true,
+    mac: '',
+    broadcast: '',
+    port: 9,
+  },
 };
 
 function defaultGames() {
@@ -120,6 +145,16 @@ function loadConfig() {
     if (raw.audio && typeof raw.audio === 'object') {
       for (const k of Object.keys(merged.audio)) {
         if (k in raw.audio) merged.audio[k] = raw.audio[k];
+      }
+    }
+    if (raw.terminal && typeof raw.terminal === 'object') {
+      for (const k of Object.keys(merged.terminal)) {
+        if (k in raw.terminal) merged.terminal[k] = raw.terminal[k];
+      }
+    }
+    if (raw.wol && typeof raw.wol === 'object') {
+      for (const k of Object.keys(merged.wol)) {
+        if (k in raw.wol) merged.wol[k] = raw.wol[k];
       }
     }
   }

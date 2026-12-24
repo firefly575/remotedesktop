@@ -12,13 +12,11 @@
     activeBanner: $('activeBanner'), activeName: $('activeName'),
     btnResume: $('btnResume'), btnStopActive: $('btnStopActive'),
     gameGrid: $('gameGrid'), emptyState: $('emptyState'), gameCount: $('gameCount'),
-    homeTabs: $('homeTabs'), tabBtnGames: $('tabBtnGames'), tabBtnDesktop: $('tabBtnDesktop'),
-    tabGames: $('tabGames'), tabDesktop: $('tabDesktop'), btnControlDesktop: $('btnControlDesktop'),
+    homeTabs: $('homeTabs'), tabBtnGames: $('tabBtnGames'), tabBtnDesktop: $('tabBtnDesktop'), tabBtnSettings: $('tabBtnSettings'),
+    tabGames: $('tabGames'), tabDesktop: $('tabDesktop'), tabSettings: $('tabSettings'), btnControlDesktop: $('btnControlDesktop'),
     video: $('remoteVideo'), touchLayer: $('touchLayer'), virtualCursor: $('virtualCursor'),
     uacBanner: $('uacBanner'), uacBannerText: $('uacBannerText'),
     btnBack: $('btnBack'), hudGameName: $('hudGameName'), hudStats: $('hudStats'),
-    btnHomeStream: $('btnHomeStream'), btnHomeConn: $('btnHomeConn'),
-    connModal: $('connModal'), connModalOpts: $('connModalOpts'), connModalHint: $('connModalHint'), connCancel: $('connCancel'),
     btnSettings: $('btnSettings'), settingsModal: $('settingsModal'), btnSettingsClose: $('btnSettingsClose'),
     keyModeOpts: $('keyModeOpts'),
     zoomInput: $('zoomInput'), zoomHint: $('zoomHint'), btnZoomIn: $('btnZoomIn'), btnZoomOut: $('btnZoomOut'),
@@ -43,9 +41,18 @@
     desktopAuthModal: $('desktopAuthModal'), desktopToken: $('desktopToken'),
     desktopPassword: $('desktopPassword'), desktopAuthError: $('desktopAuthError'),
     desktopAuthCancel: $('desktopAuthCancel'), desktopAuthSubmit: $('desktopAuthSubmit'),
-    streamModal: $('streamModal'), qualityOpts: $('qualityOpts'), fpsOpts: $('fpsOpts'),
-    streamBr: $('streamBr'), streamBrLabel: $('streamBrLabel'), streamNote: $('streamNote'),
-    streamCancel: $('streamCancel'), streamApply: $('streamApply'),
+    qualityOpts: $('qualityOpts'), fpsOpts: $('fpsOpts'), streamBr: $('streamBr'), streamBrLabel: $('streamBrLabel'), streamNote: $('streamNote'),
+    streamApply: $('streamApply'), streamRefresh: $('streamRefresh'),
+    homeConnModeOpts: $('homeConnModeOpts'), homeConnModeHint: $('homeConnModeHint'),
+    btnTermPowerShell: $('btnTermPowerShell'), btnTermCmd: $('btnTermCmd'), termHomeHint: $('termHomeHint'),
+    wolMac: $('wolMac'), wolBroadcast: $('wolBroadcast'), wolPort: $('wolPort'), wolStatePill: $('wolStatePill'),
+    wolSave: $('wolSave'), wolWake: $('wolWake'), wolHint: $('wolHint'),
+    termView: $('termView'), termBack: $('termBack'), termTitle: $('termTitle'), termShellSwitch: $('termShellSwitch'),
+    termHideBar: $('termHideBar'), termStatus: $('termStatus'), termStatusText: $('termStatusText'), termReconnect: $('termReconnect'),
+    termScreen: $('termScreen'), termOutput: $('termOutput'), termInputLine: $('termInputLine'), termPrompt: $('termPrompt'),
+    termInputBefore: $('termInputBefore'), termInputAfter: $('termInputAfter'), termCaret: $('termCaret'), termKbd: $('termKbd'),
+    termSheet: $('termSheet'), termHistoryList: $('termHistoryList'), termHistoryClear: $('termHistoryClear'), termSheetClose: $('termSheetClose'),
+    termToolbar: $('termToolbar'), termHistoryBtn: $('termHistoryBtn'), termKeyboardBtn: $('termKeyboardBtn'), termCollapseBtn: $('termCollapseBtn'),
     btnFileDownload: $('btnFileDownload'), btnFileUpload: $('btnFileUpload'),
     uploadStatus: $('uploadStatus'), phoneFileInput: $('phoneFileInput'),
     fileModal: $('fileModal'), fileClose: $('fileClose'), fileUp: $('fileUp'),
@@ -118,7 +125,19 @@
     dragTimer: null, dragLock: false,
     keysDown: new Set(), wakeLock: null, textModalOpen: false,
     fullscreenOn: false,
-    streamModalOpen: false, streamApplying: false, streamDraft: null, streamReloadAt: 0,
+    streamApplying: false, streamDraft: null, streamDraftDirty: false, streamReloadAt: 0,
+    // 首页 ping 下发的能力开关与在线状态
+    hostOnline: null,
+    terminalInfo: { enabled: true, cmd: true, powershell: true },
+    // 远程开机：主机配置（也缓存到 localStorage + Android 原生桥，供离线唤醒使用）
+    wolInfo: null, wolFetchedAt: 0, wolBusy: false,
+    // 命令指示符（独立终端页面）运行态
+    term: {
+      open: false, shell: 'powershell', ws: null, connected: false, busy: false, closing: false,
+      cwd: '', home: '', prompt: '', input: '', history: [], historyByShell: { cmd: [], powershell: [] },
+      histIdx: -1, draft: '', ctrlArmed: false, out: '', lineBuf: '', sheetOpen: false, toolbarHidden: false,
+      lastError: '', lastErrorCode: '', reconnectTimer: null,
+    },
     // 控制电脑独立凭证（10 分钟有效，与游戏串流隔离）
     desktopAuthOpen: false, desktopTicket: '', desktopAuthRequired: false, desktopAuthBusy: false,
     // 主机配置了桌面密码时才显示密码框；密码为空时只校验令牌
@@ -269,7 +288,7 @@
     return mode === 'lan' ? '内网' : mode === 'ts' ? 'Tailscale' : '自动';
   }
   function updateConnModeUI() {
-    for (const box of [els.connModeOpts, els.connModalOpts]) {
+    for (const box of [els.connModeOpts, els.homeConnModeOpts]) {
       if (!box) continue;
       box.querySelectorAll('.keymode-card').forEach((c) => {
         c.classList.toggle('active', c.dataset.cmode === state.connMode);
@@ -281,8 +300,7 @@
     else if (state.lanUrls && state.lanUrls.length) hint = '当前：Tailscale（已发现内网地址）';
     else hint = '当前：Tailscale';
     if (els.connModeHint) els.connModeHint.textContent = hint;
-    if (els.connModalHint) els.connModalHint.textContent = hint;
-    if (els.btnHomeConn) els.btnHomeConn.textContent = '连接：' + connModeLabel(state.connMode);
+    if (els.homeConnModeHint) els.homeConnModeHint.textContent = hint;
   }
   async function maybeAutoSwitchLan(ping) {
     if (isDirectHost()) return false;
@@ -377,17 +395,25 @@
 
   // ============================================================ 首页选项栏
   function switchHomeTab(tab) {
-    const isDesktop = tab === 'desktop';
-    state.homeTab = isDesktop ? 'desktop' : 'games';
-    els.tabBtnGames.classList.toggle('active', !isDesktop);
-    els.tabBtnDesktop.classList.toggle('active', isDesktop);
-    els.tabBtnGames.setAttribute('aria-selected', String(!isDesktop));
-    els.tabBtnDesktop.setAttribute('aria-selected', String(isDesktop));
-    els.tabGames.hidden = isDesktop;
-    els.tabDesktop.hidden = !isDesktop;
+    const t = tab === 'desktop' || tab === 'settings' ? tab : 'games';
+    state.homeTab = t;
+    const tabs = [
+      ['games', els.tabBtnGames, els.tabGames],
+      ['desktop', els.tabBtnDesktop, els.tabDesktop],
+      ['settings', els.tabBtnSettings, els.tabSettings],
+    ];
+    for (const [name, btn, panel] of tabs) {
+      if (!btn || !panel) continue;
+      const on = name === t;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', String(on));
+      panel.hidden = !on;
+    }
+    if (t === 'settings') onHomeSettingsShown();
   }
   els.tabBtnGames.addEventListener('click', () => switchHomeTab('games'));
   els.tabBtnDesktop.addEventListener('click', () => switchHomeTab('desktop'));
+  if (els.tabBtnSettings) els.tabBtnSettings.addEventListener('click', () => switchHomeTab('settings'));
 
   // ============================================================ 启动/控制目标（物理桌面 / 虚拟桌面）
   function renderTargetOptions() {
@@ -447,6 +473,7 @@
   async function refreshHome(showError) {
     try {
       const ping = await fetch('/api/ping', { cache: 'no-store' }).then((r) => r.json());
+      state.hostOnline = true;
       state.authRequired = !!ping.authRequired && ping.local !== true;
       state.desktopAuthRequired = !!ping.desktopAuth;
       state.desktopAuthNeedPassword = ping.desktopAuthPassword === true;
@@ -466,6 +493,13 @@
       if (ping.displays) state.displays = ping.displays;
       state.virtualAvailable = !!(ping.displays && ping.displays.virtual && ping.displays.virtual.available);
       renderTargetOptions();
+      {
+        const tm = ping.terminal;
+        state.terminalInfo = (tm && typeof tm === 'object')
+          ? { enabled: tm.enabled !== false, cmd: tm.enabled !== false && tm.cmd !== false, powershell: tm.enabled !== false && tm.powershell !== false }
+          : { enabled: false, cmd: false, powershell: false };
+        updateTerminalHomeUI();
+      }
       // IPv6 / IP 直连：HTTP 非安全上下文没有 WebCodecs，自动切到同地址的自签 HTTPS 端口（不经过 Tailscale）
       if (isDirectHost() && location.protocol === 'http:') {
         location.replace(directHttpsUrl());
@@ -486,8 +520,18 @@
         updateConnModeUI();
       }
       setHostPill('ok', '主机在线');
+      // 首次进入首页时后台读取一次远程开机配置（缓存到本机与 Android 原生桥）；设置页打开时会再刷新
+      if (!state.wolInfo && !(state.authRequired && !state.key) && Date.now() - (state.wolFetchedAt || 0) > 12000) {
+        state.wolFetchedAt = Date.now();
+        refreshWolInfo();
+      } else {
+        renderWolPanel();
+      }
     } catch (err) {
+      state.hostOnline = false;
       setHostPill('bad', '主机不可达');
+      updateTerminalHomeUI();
+      renderWolPanel();
       if (showError) showHomeToast(isDirectHost() ? '无法连接到主机，请确认主机地址与服务端在线' : '无法连接到主机，请确认 Tailscale 在线');
       return;
     }
@@ -1097,21 +1141,27 @@
   function renderStreamSummary() {
     const d = state.streamDraft;
     if (!d) return;
-    els.streamBr.value = String(d.bitrate);
-    els.streamBrLabel.textContent = `${d.bitrate} kbps`;
+    if (els.streamBr) els.streamBr.value = String(d.bitrate);
+    if (els.streamBrLabel) els.streamBrLabel.textContent = `${d.bitrate} kbps`;
     const cur = state.streamInfo || DEFAULT_STREAM;
-    els.streamNote.classList.remove('error');
-    if (sameStream(cur, d)) {
-      els.streamNote.textContent = `当前设置：${draftText(d)}`;
-    } else {
-      els.streamNote.textContent = `当前：${streamText(cur)} → 应用后：${draftText(d)}`;
+    if (els.streamNote) {
+      els.streamNote.classList.remove('error');
+      if (sameStream(cur, d)) {
+        els.streamNote.textContent = `当前设置：${draftText(d)}`;
+      } else {
+        els.streamNote.textContent = `当前：${streamText(cur)} → 保存后：${draftText(d)}`;
+      }
     }
-    els.streamApply.textContent = state.streamApplying ? '正在应用…' : (state.view === 'player' ? '应用并重连' : '保存设置');
+    if (els.streamApply) {
+      els.streamApply.disabled = !!state.streamApplying;
+      els.streamApply.textContent = state.streamApplying ? '正在保存…' : '保存设置';
+    }
   }
 
+  // 首页「设置」里的画质/帧率控件（原弹窗已迁移到设置 tab）
   function renderStreamModal() {
     const d = state.streamDraft;
-    if (!d) return;
+    if (!d || !els.qualityOpts || !els.fpsOpts) return;
     // 画质档位
     els.qualityOpts.innerHTML = '';
     for (const q of QUALITY_PRESETS) {
@@ -1125,6 +1175,7 @@
       b.appendChild(title);
       b.appendChild(sub);
       b.addEventListener('click', () => {
+        state.streamDraftDirty = true;
         d.width = q.width;
         d.height = q.height;
         d.bitrate = q.bitrate;
@@ -1145,6 +1196,7 @@
       b.appendChild(title);
       b.appendChild(sub);
       b.addEventListener('click', () => {
+        state.streamDraftDirty = true;
         d.fps = fps;
         renderStreamModal();
       });
@@ -1159,38 +1211,33 @@
       width: src.width, height: src.height, fps: src.fps, bitrate: src.bitrate,
       cursor: src.cursor === true,
     };
+    state.streamDraftDirty = false;
   }
 
-  async function openStreamModal() {
-    if (state.streamModalOpen) return;
-    state.streamModalOpen = true;
-    initStreamDraft(state.streamInfo);
+  // 从主机读取当前画质设置；force=true 时丢弃未保存的草稿
+  async function refreshStreamSettings(force) {
+    if (!els.streamNote) return;
+    try {
+      const res = await api('/api/stream');
+      if (res && res.stream) {
+        const cur = normalizeStream(res.stream);
+        if (cur) {
+          state.streamInfo = cur;
+          applyRemoteCursorMode();
+          if (force || !state.streamDraft || !state.streamDraftDirty) initStreamDraft(cur);
+        }
+      }
+    } catch (err) {
+      if (!state.streamDraft) initStreamDraft(state.streamInfo || DEFAULT_STREAM);
+      if (force) {
+        els.streamNote.classList.add('error');
+        els.streamNote.textContent = `读取主机画质设置失败：${err.message || err}`;
+        return;
+      }
+    }
+    if (!state.streamDraft) initStreamDraft(state.streamInfo || DEFAULT_STREAM);
     els.streamNote.classList.remove('error');
     renderStreamModal();
-    els.streamModal.hidden = false;
-    if (state.view === 'home' || !state.streamInfo) {
-      const before = draftKey(state.streamDraft);
-      try {
-        const res = await api('/api/stream');
-        if (res && res.stream) {
-          const cur = normalizeStream(res.stream);
-          if (!state.streamInfo || state.view === 'home') {
-            state.streamInfo = cur;
-            applyRemoteCursorMode();
-          }
-          if (state.streamModalOpen && draftKey(state.streamDraft) === before) {
-            initStreamDraft(cur);
-            renderStreamModal();
-          }
-        }
-      } catch (err) { /* 保留本地默认值，应用时再提示 */ }
-    }
-  }
-
-  function closeStreamModal() {
-    state.streamModalOpen = false;
-    state.streamApplying = false;
-    els.streamModal.hidden = true;
   }
 
   function reconnectForStreamChange(stream) {
@@ -1222,14 +1269,21 @@
   async function applyStreamSettings() {
     if (state.streamApplying || !state.streamDraft) return;
     const d = state.streamDraft;
+    if (!state.streamInfo) {
+      try {
+        const r = await api('/api/stream');
+        if (r && r.stream) state.streamInfo = normalizeStream(r.stream);
+      } catch (err) { /* 保持默认值，继续尝试保存 */ }
+    }
     const cur = state.streamInfo || DEFAULT_STREAM;
     if (sameStream(cur, d)) {
-      closeStreamModal();
+      state.streamDraftDirty = false;
       notifyStream('当前已是该画质设置');
+      renderStreamSummary();
       return;
     }
     state.streamApplying = true;
-    els.streamApply.disabled = true;
+    state.streamDraftDirty = true;
     renderStreamSummary();
     try {
       const res = await api('/api/stream', {
@@ -1241,10 +1295,12 @@
       const saved = normalizeStream((res && res.stream) || d) || Object.assign({}, d);
       state.streamInfo = saved;
       applyRemoteCursorMode();
-      closeStreamModal();
-      const msg = `已设置为 ${draftText(saved)}`;
+      state.streamApplying = false;
+      initStreamDraft(saved);
+      renderStreamModal();
+      const msg = `已保存画质设置：${draftText(saved)}`;
       if (state.view === 'player') {
-        showToast(msg + '，正在重连…', 3000);
+        showToast(msg, 3000);
         // 正常情况下服务端会通过 WS 广播 config 触发重连；这里做一次时序兜底
         setTimeout(() => {
           if (state.view === 'player' && !state.exitIntent && Date.now() - (state.streamReloadAt || 0) > 1200) {
@@ -1256,10 +1312,9 @@
       }
     } catch (err) {
       state.streamApplying = false;
-      els.streamApply.disabled = false;
       renderStreamSummary();
       els.streamNote.classList.add('error');
-      els.streamNote.textContent = `应用失败：${err.message || err}`;
+      els.streamNote.textContent = `保存失败：${err.message || err}`;
     }
   }
 
@@ -3255,10 +3310,7 @@
     return t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT');
   }
   window.addEventListener('keydown', (e) => {
-    if (state.streamModalOpen) {
-      if (e.key === 'Escape') { e.preventDefault(); closeStreamModal(); }
-      return;
-    }
+    if (state.term.open) return; // 终端页面按键由 #termKbd 自行处理
     if (state.view !== 'player') return;
     if (isTypingTarget(e.target)) return;
     if (state.keyModalOpen || state.textModalOpen || state.desktopAuthOpen || state.settingsOpen) return;
@@ -3666,36 +3718,31 @@
     btn.addEventListener('contextmenu', (e) => e.preventDefault());
   });
 
-  // ---------------- 连接方式：自动 / Tailscale / 内网直连（设置面板 + 首页「连接」按钮共用）
-  function closeConnModal() {
-    if (els.connModal) els.connModal.hidden = true;
-  }
-  function openConnModal() {
-    closeSettings();
-    updateConnModeUI();
-    if (els.connModal) els.connModal.hidden = false;
+  // ---------------- 连接方式：自动 / Tailscale / 内网直连（串流设置弹窗 + 首页设置 tab 共用）
+  function notifyHome(msg) {
+    if (state.view === 'home') showHomeToast(msg);
+    else showToast(msg);
   }
   function switchConnMode(mode) {
     if (mode !== 'auto' && mode !== 'lan' && mode !== 'ts') return;
     state.connMode = mode;
     try { localStorage.setItem('cp_conn_mode', mode); } catch (err) { /* ignore */ }
-    closeConnModal();
-    closeSettings();
+    if (state.settingsOpen) closeSettings();
+    updateConnModeUI();
     const lan = state.lanUrls || [];
     if (mode === 'ts') {
-      updateConnModeUI();
       if (isDirectHost()) {
         const ts = tsHomeUrl(null);
         if (ts) { saveTsUrl(ts); location.replace(withConnParam(ts, 'ts')); return; }
-        showToast('未找到 Tailscale 地址，请确认主机 Tailscale 在线', 2800);
+        notifyHome('未找到 Tailscale 地址，请确认主机 Tailscale 在线');
       } else {
-        showToast('已切换为 Tailscale 连接', 2200);
+        notifyHome('已切换为 Tailscale 连接');
       }
       return;
     }
     if (mode === 'lan') {
-      if (isLanHost()) { updateConnModeUI(); showToast('当前已是内网直连', 1800); return; }
-      if (!lan.length) { updateConnModeUI(); showToast('主机未检测到内网地址，请确认手机与主机在同一 Wi-Fi', 3000); return; }
+      if (isLanHost()) { updateConnModeUI(); notifyHome('当前已是内网直连'); return; }
+      if (!lan.length) { updateConnModeUI(); notifyHome('主机未检测到内网地址，请确认手机与主机在同一 Wi-Fi'); return; }
       clearLanCooldown();
       saveTsUrl(tsHomeUrl(null));
       updateConnModeUI();
@@ -3710,9 +3757,9 @@
       const ts = tsHomeUrl(null);
       if (ts) { saveTsUrl(ts); location.replace(withConnParam(ts, 'auto')); return; }
     }
-    showToast('已切换为自动选择线路', 2000);
+    notifyHome('已切换为自动选择线路');
   }
-  for (const box of [els.connModeOpts, els.connModalOpts]) {
+  for (const box of [els.connModeOpts, els.homeConnModeOpts]) {
     if (!box) continue;
     box.addEventListener('click', (e) => {
       const card = e.target.closest('.keymode-card');
@@ -3720,9 +3767,6 @@
       switchConnMode(card.dataset.cmode);
     });
   }
-  if (els.btnHomeConn) els.btnHomeConn.addEventListener('click', openConnModal);
-  if (els.connCancel) els.connCancel.addEventListener('click', closeConnModal);
-  if (els.connModal) els.connModal.addEventListener('pointerdown', (e) => { if (e.target === els.connModal) closeConnModal(); });
 
   els.keyModeOpts.addEventListener('click', (e) => {
     const card = e.target.closest('.keymode-card');
@@ -3743,19 +3787,18 @@
     }
   });
 
-  // ---------------- 画质 / 帧率设置弹窗（首页保留入口）
-  els.btnHomeStream.addEventListener('click', openStreamModal);
-  els.streamCancel.addEventListener('click', closeStreamModal);
-  els.streamApply.addEventListener('click', applyStreamSettings);
-  els.streamBr.addEventListener('input', () => {
-    if (!state.streamDraft) return;
-    const v = parseInt(els.streamBr.value, 10);
-    if (Number.isFinite(v)) state.streamDraft.bitrate = v;
-    renderStreamSummary();
-  });
-  els.streamModal.addEventListener('pointerdown', (e) => {
-    if (e.target === els.streamModal && !state.streamApplying) closeStreamModal();
-  });
+  // ---------------- 画质 / 帧率设置（首页「设置」tab 内联；原弹窗已迁移）
+  if (els.streamApply) els.streamApply.addEventListener('click', applyStreamSettings);
+  if (els.streamRefresh) els.streamRefresh.addEventListener('click', () => { refreshStreamSettings(true); });
+  if (els.streamBr) {
+    els.streamBr.addEventListener('input', () => {
+      if (!state.streamDraft) return;
+      const v = parseInt(els.streamBr.value, 10);
+      if (Number.isFinite(v)) state.streamDraft.bitrate = v;
+      state.streamDraftDirty = true;
+      renderStreamSummary();
+    });
+  }
 
   els.btnSecure.addEventListener('click', () => {
     const url = els.btnSecure.dataset.url || securePlayerUrl();
@@ -4064,16 +4107,984 @@
     if (files.length) uploadPhoneFiles(files);
   });
 
+  // ============================================================ 首页「设置」tab：进入时刷新画质 / 终端 / 远程开机状态
+  function onHomeSettingsShown() {
+    updateConnModeUI();
+    updateTerminalHomeUI();
+    renderWolPanel();
+    refreshStreamSettings(false);
+    state.wolFetchedAt = Date.now();
+    refreshWolInfo();
+  }
+
+  // ============================================================ 远程开机（Wake-on-LAN）
+  const WOL_LS_KEY = 'cp_wol_info';
+
+  function readCachedWol() {
+    try {
+      const raw = localStorage.getItem(WOL_LS_KEY);
+      if (!raw) return null;
+      const o = JSON.parse(raw);
+      return (o && typeof o === 'object') ? o : null;
+    } catch (_) { return null; }
+  }
+
+  function saveWolCache(info) {
+    if (!info || typeof info !== 'object') return;
+    const cache = {
+      enabled: info.enabled !== false,
+      mac: info.mac || '',
+      broadcast: info.broadcast || '',
+      port: Number(info.port) || 9,
+      macSource: info.macSource || '',
+      broadcastSource: info.broadcastSource || '',
+      savedAt: Date.now(),
+    };
+    try { localStorage.setItem(WOL_LS_KEY, JSON.stringify(cache)); } catch (_) { /* ignore */ }
+    // 同步给 Android 原生壳：主机离线时错误页 / 下次打开 App 也能直接发唤醒包
+    const b = nativeBridge();
+    if (b && typeof b.saveWolConfig === 'function') {
+      try { b.saveWolConfig(cache.mac, cache.broadcast, String(cache.port)); } catch (_) { /* ignore */ }
+    }
+  }
+
+  function renderWolPanel() {
+    if (!els.wolStatePill && !els.wolHint) return;
+    const info = state.wolInfo || readCachedWol();
+    const online = state.hostOnline !== false;
+    if (els.wolStatePill) {
+      els.wolStatePill.className = 'set-pill';
+      if (!info) {
+        els.wolStatePill.textContent = online ? '检测中…' : '主机离线';
+        if (!online) els.wolStatePill.classList.add('bad');
+      } else if (info.enabled === false) {
+        els.wolStatePill.textContent = '已关闭';
+        els.wolStatePill.classList.add('bad');
+      } else if (info.mac) {
+        els.wolStatePill.textContent = online ? '已就绪' : '离线缓存';
+        els.wolStatePill.classList.add('ok');
+      } else {
+        els.wolStatePill.textContent = '未配置 MAC';
+        els.wolStatePill.classList.add('bad');
+      }
+    }
+    if (els.wolHint) {
+      els.wolHint.className = 'set-inline-note';
+      if (!info) {
+        els.wolHint.textContent = online ? '正在读取主机远程开机配置…' : '主机当前离线，且本机还没有缓存过远程开机配置。';
+        if (!online) els.wolHint.classList.add('bad');
+      } else {
+        const parts = [];
+        if (info.mac) {
+          const auto = !info.macSource || info.macSource === 'auto';
+          parts.push(`${auto ? '自动探测 MAC' : '目标 MAC'}：${info.mac}`);
+        } else {
+          parts.push('目标 MAC：未配置（留空时自动探测主机主网卡）');
+        }
+        const port = Number(info.port) || 9;
+        if (info.broadcast) {
+          const autoB = !info.broadcastSource || info.broadcastSource === 'auto';
+          parts.push(`${autoB ? '自动广播' : '广播地址'}：${info.broadcast}:${port}`);
+        } else {
+          parts.push(`端口 ${port}（未识别网段广播，将发往 255.255.255.255）`);
+        }
+        let text = parts.join(' · ');
+        if (info.enabled === false) {
+          text = '主机管理台已关闭远程开机功能。' + text;
+          els.wolHint.classList.add('warn');
+        } else if (!online) {
+          text = '当前显示的是本机缓存配置（主机离线）。' + text;
+          els.wolHint.classList.add('warn');
+        } else if (!info.mac) {
+          text += '。保存配置后即可唤醒';
+          els.wolHint.classList.add('warn');
+        } else {
+          els.wolHint.classList.add('ok');
+        }
+        els.wolHint.textContent = text;
+      }
+    }
+    const off = !!(info && info.enabled === false);
+    if (els.wolWake) els.wolWake.disabled = off;
+    if (els.wolSave) els.wolSave.disabled = false;
+  }
+
+  function applyWolInfo(info) {
+    state.wolInfo = info || null;
+    if (!info || !els.wolMac) { renderWolPanel(); return; }
+    // 不覆盖用户正在编辑的输入框
+    if (document.activeElement !== els.wolMac) els.wolMac.value = info.mac || '';
+    if (document.activeElement !== els.wolBroadcast) els.wolBroadcast.value = info.broadcast || '';
+    if (document.activeElement !== els.wolPort) els.wolPort.value = String(Number(info.port) || 9);
+    renderWolPanel();
+  }
+
+  async function refreshWolInfo() {
+    state.wolFetchedAt = Date.now();
+    try {
+      const res = await api('/api/wol');
+      if (res && res.wol) {
+        saveWolCache(res.wol);
+        applyWolInfo(res.wol);
+        return true;
+      }
+    } catch (err) {
+      if (!state.wolInfo) {
+        const cached = readCachedWol();
+        if (cached) applyWolInfo(cached);
+      }
+    }
+    renderWolPanel();
+    return false;
+  }
+
+  function normalizeWolMacInput(raw) {
+    const rawStr = String(raw == null ? '' : raw).trim();
+    if (!rawStr) return '';
+    const s = rawStr.replace(/[^0-9a-fA-F]/g, '').toLowerCase();
+    if (s.length !== 12 || /^0{12}$/.test(s) || s === 'ffffffffffff') return null;
+    return s.match(/../g).join(':');
+  }
+  function isValidIpv4Input(raw) {
+    const s = String(raw == null ? '' : raw).trim();
+    if (!s) return true;
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+    if (!m) return false;
+    return m.slice(1).every((x) => Number(x) >= 0 && Number(x) <= 255);
+  }
+
+  async function saveWolConfigFromPanel(showDone) {
+    if (!els.wolMac) return;
+    const mac = normalizeWolMacInput(els.wolMac.value);
+    if (mac === null) { showHomeToast('MAC 地址格式不正确，应为 AA:BB:CC:DD:EE:FF'); return; }
+    const broadcast = els.wolBroadcast.value.trim();
+    if (!isValidIpv4Input(broadcast)) { showHomeToast('广播地址格式不正确，例如 192.168.1.255'); return; }
+    const port = parseInt(els.wolPort.value, 10);
+    if (!Number.isFinite(port) || port < 1 || port > 65535) { showHomeToast('UDP 端口必须在 1~65535 之间'); return; }
+    const payload = { mac, broadcast, port };
+    const cur = state.wolInfo || readCachedWol() || {};
+    const localInfo = Object.assign({}, cur, payload, {
+      enabled: cur.enabled !== false,
+      macSource: 'config',
+      broadcastSource: broadcast ? 'config' : 'auto',
+    });
+    if (els.wolSave) { els.wolSave.disabled = true; els.wolSave.textContent = '正在保存…'; }
+    try {
+      const res = await api('/api/wol/config', { method: 'POST', body: JSON.stringify(payload) });
+      const info = (res && res.wol) || localInfo;
+      saveWolCache(info);
+      applyWolInfo(info);
+      if (showDone) showHomeToast('远程开机配置已保存');
+    } catch (err) {
+      const msg = String((err && err.message) || err);
+      if (msg.includes('无法连接')) {
+        // 主机暂时不可达：先保存到本机缓存与 Android 原生壳
+        saveWolCache(localInfo);
+        applyWolInfo(localInfo);
+        showHomeToast('主机当前不可达，配置已保存到本机缓存；主机恢复后可再点保存同步到主机', 3600);
+      } else {
+        showHomeToast(`保存失败：${msg}`, 3200);
+      }
+    } finally {
+      if (els.wolSave) { els.wolSave.disabled = false; els.wolSave.textContent = '保存配置'; }
+      renderWolPanel();
+    }
+  }
+
+  // 调用 Android 原生桥发送 Magic Packet（返回解析后的对象；无原生桥时返回 null）
+  function nativeWakeOnLan(mac, broadcast, port) {
+    const b = nativeBridge();
+    if (!b || typeof b.wakeOnLan !== 'function') return null;
+    try {
+      const raw = b.wakeOnLan(String(mac || ''), String(broadcast || ''), String(port || 9));
+      if (typeof raw !== 'string' || !raw) return null;
+      const obj = JSON.parse(raw);
+      return (obj && typeof obj === 'object') ? obj : null;
+    } catch (_) { return null; }
+  }
+
+  async function wakeHostFromPanel() {
+    if (state.wolBusy) return;
+    const info = state.wolInfo || readCachedWol() || {};
+    let mac = normalizeWolMacInput(els.wolMac ? els.wolMac.value : (info.mac || ''));
+    if (mac === null) { showHomeToast('MAC 地址格式不正确，应为 AA:BB:CC:DD:EE:FF'); return; }
+    if (!mac) mac = info.mac || '';
+    if (!mac) { showHomeToast('未配置目标网卡 MAC 地址，请先填写或保存配置'); return; }
+    const broadcast = els.wolBroadcast ? els.wolBroadcast.value.trim() : (info.broadcast || '');
+    if (!isValidIpv4Input(broadcast)) { showHomeToast('广播地址格式不正确，例如 192.168.1.255'); return; }
+    const port = els.wolPort ? (parseInt(els.wolPort.value, 10) || 9) : (Number(info.port) || 9);
+    if (info.enabled === false && state.hostOnline !== false) { showHomeToast('主机管理台已关闭远程开机'); return; }
+    state.wolBusy = true;
+    if (els.wolWake) { els.wolWake.disabled = true; els.wolWake.textContent = '正在发送…'; }
+    try {
+      // 优先用 Android 原生桥（DatagramSocket 广播），成功就不必经过主机服务
+      const native = nativeWakeOnLan(mac, broadcast, port);
+      if (native && native.ok) {
+        const targets = Array.isArray(native.targets) && native.targets.length ? native.targets.join('、') : '局域网广播';
+        showHomeToast(`已从手机发送唤醒数据包（${targets}，共 ${native.packets || 1} 个）`, 3600);
+        return;
+      }
+      if (state.hostOnline === false) {
+        showHomeToast('主机当前离线，且当前环境无法从手机直接发送唤醒包；请使用 FIREFLY App 打开本页后重试', 4200);
+        return;
+      }
+      try {
+        const res = await api('/api/wol', { method: 'POST', body: JSON.stringify({ mac, broadcast, port }) });
+        if (res && res.ok) {
+          const targets = Array.isArray(res.targets) && res.targets.length ? res.targets.join('、') : '局域网广播';
+          showHomeToast(`已由主机发送唤醒数据包（${targets}，共 ${res.packets || 1} 个）`, 3600);
+        }
+      } catch (err) {
+        const msg = String((err && err.message) || err);
+        if (msg.includes('无法连接')) {
+          showHomeToast('主机当前可能已关机，浏览器无法直接发送唤醒包；请使用 FIREFLY App 唤醒', 4200);
+        } else {
+          showHomeToast(`唤醒失败：${msg}`, 3600);
+        }
+      }
+    } finally {
+      state.wolBusy = false;
+      if (els.wolWake) els.wolWake.textContent = '唤醒主机';
+      renderWolPanel();
+    }
+  }
+
+  if (els.wolSave) els.wolSave.addEventListener('click', () => saveWolConfigFromPanel(true));
+  if (els.wolWake) els.wolWake.addEventListener('click', wakeHostFromPanel);
+  [els.wolMac, els.wolBroadcast, els.wolPort].forEach((inp) => {
+    if (!inp) return;
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); saveWolConfigFromPanel(true); } });
+  });
+
+  // ============================================================ 命令指示符（独立终端页面）
+  const TERM_HISTORY_KEY = 'cp_term_history';
+  const TERM_MAX_OUTPUT = 120000;
+  const TERM_SHELL_LABEL = { powershell: 'PowerShell', cmd: 'CMD' };
+
+  function termShellAllowed(shell) {
+    const t = state.terminalInfo || {};
+    if (t.enabled === false) return false;
+    return shell === 'cmd' ? t.cmd !== false : t.powershell !== false;
+  }
+
+  function updateTerminalHomeUI() {
+    if (!els.btnTermCmd && !els.termHomeHint) return;
+    const t = state.terminalInfo || { enabled: true, cmd: true, powershell: true };
+    const offline = state.hostOnline === false;
+    const cmdOk = !offline && t.enabled !== false && t.cmd !== false;
+    const psOk = !offline && t.enabled !== false && t.powershell !== false;
+    if (els.btnTermCmd) els.btnTermCmd.disabled = !cmdOk;
+    if (els.btnTermPowerShell) els.btnTermPowerShell.disabled = !psOk;
+    if (els.termHomeHint) {
+      els.termHomeHint.className = 'set-inline-note';
+      els.termHomeHint.hidden = false;
+      if (offline) {
+        els.termHomeHint.textContent = '主机当前离线，无法打开命令指示符。';
+        els.termHomeHint.classList.add('bad');
+      } else if (t.enabled === false) {
+        els.termHomeHint.textContent = '主机管理台已关闭命令指示符功能。';
+        els.termHomeHint.classList.add('bad');
+      } else if (!cmdOk && !psOk) {
+        els.termHomeHint.textContent = '主机已禁用 CMD 与 PowerShell。';
+        els.termHomeHint.classList.add('warn');
+      } else if (!psOk) {
+        els.termHomeHint.textContent = '主机已禁用 PowerShell，当前仅可使用 CMD。';
+        els.termHomeHint.classList.add('warn');
+      } else if (!cmdOk) {
+        els.termHomeHint.textContent = '主机已禁用 CMD，当前仅可使用 PowerShell。';
+        els.termHomeHint.classList.add('warn');
+      } else {
+        els.termHomeHint.textContent = '';
+        els.termHomeHint.hidden = true;
+      }
+    }
+  }
+
+  // ---------- 历史命令（按 shell 分开保存到 localStorage）
+  function termLoadHistoryFor(shell) {
+    const t = state.term;
+    try {
+      const raw = JSON.parse(localStorage.getItem(TERM_HISTORY_KEY) || '{}');
+      if (raw && typeof raw === 'object') {
+        for (const k of ['cmd', 'powershell']) {
+          t.historyByShell[k] = Array.isArray(raw[k])
+            ? raw[k].filter((x) => typeof x === 'string').slice(0, 100)
+            : [];
+        }
+      }
+    } catch (_) { /* ignore */ }
+    t.history = t.historyByShell[shell] || [];
+    t.historyByShell[shell] = t.history;
+  }
+  function termSaveHistory() {
+    const t = state.term;
+    t.historyByShell[t.shell] = t.history.slice(0, 100);
+    try {
+      localStorage.setItem(TERM_HISTORY_KEY, JSON.stringify({
+        cmd: t.historyByShell.cmd || [],
+        powershell: t.historyByShell.powershell || [],
+      }));
+    } catch (_) { /* ignore */ }
+  }
+
+  // ---------- 输出渲染
+  function termResolveLine(line) {
+    let s = String(line);
+    // 行尾的 \r 来自 \r\n 换行（或尚未写完的回车覆盖），先去掉；行内的 \r 表示回到行首覆盖旧内容
+    while (s.endsWith('\r')) s = s.slice(0, -1);
+    const i = s.lastIndexOf('\r');
+    return i >= 0 ? s.slice(i + 1) : s;
+  }
+  function termStripAnsi(s) {
+    return String(s)
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+      .replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '')
+      .replace(/\x1b[()][A-Za-z0-9]/g, '')
+      .replace(/\x1b[@-_]/g, '')
+      .replace(/\x00/g, '');
+  }
+  function termRenderOutput(scroll) {
+    if (!els.termOutput) return;
+    const t = state.term;
+    const partial = t.lineBuf ? termResolveLine(t.lineBuf) : '';
+    const text = t.out + partial;
+    if (els.termOutput.textContent !== text) els.termOutput.textContent = text;
+    if (scroll !== false) {
+      const sc = els.termScreen;
+      if (sc) sc.scrollTop = sc.scrollHeight;
+    }
+  }
+  let termOutRaf = 0;
+  function termScheduleRender() {
+    if (termOutRaf) return;
+    termOutRaf = requestAnimationFrame(() => {
+      termOutRaf = 0;
+      if (state.term.open) termRenderOutput(true);
+    });
+  }
+  function termPushOut(text) {
+    if (!text) return;
+    const t = state.term;
+    const clean = termStripAnsi(text);
+    t.lineBuf += clean;
+    let idx;
+    while ((idx = t.lineBuf.indexOf('\n')) >= 0) {
+      const line = t.lineBuf.slice(0, idx);
+      t.lineBuf = t.lineBuf.slice(idx + 1);
+      t.out += termResolveLine(line) + '\n';
+    }
+    // 极长且没有换行的输出（例如大文件单行内容）：截断保留末尾，避免内存无限增长
+    if (t.lineBuf.length > 8192) {
+      t.out += termResolveLine(t.lineBuf).slice(-4096) + '\n';
+      t.lineBuf = '';
+    }
+    if (t.out.length > TERM_MAX_OUTPUT) t.out = t.out.slice(t.out.length - TERM_MAX_OUTPUT);
+    termScheduleRender();
+  }
+  function termEnsureNewline() {
+    const t = state.term;
+    if (t.lineBuf) {
+      t.out += termResolveLine(t.lineBuf);
+      t.lineBuf = '';
+    }
+    if (t.out && !t.out.endsWith('\n')) t.out += '\n';
+    if (t.out.length > TERM_MAX_OUTPUT) t.out = t.out.slice(t.out.length - TERM_MAX_OUTPUT);
+  }
+  function termScrollBottom() {
+    const sc = els.termScreen;
+    if (sc) sc.scrollTop = sc.scrollHeight;
+  }
+
+  // ---------- 提示符 / 输入行
+  function termPromptFor(shell, cwd) {
+    const dir = String(cwd || '').trim() || 'C:\\';
+    return shell === 'cmd' ? `${dir}>` : `PS ${dir}>`;
+  }
+  function termRenderInput() {
+    const t = state.term;
+    const kbd = els.termKbd;
+    const v = kbd ? kbd.value : t.input;
+    let pos = v.length;
+    if (kbd && typeof kbd.selectionStart === 'number') pos = Math.max(0, Math.min(v.length, kbd.selectionStart));
+    if (els.termPrompt) els.termPrompt.textContent = t.prompt || '';
+    if (els.termInputBefore) els.termInputBefore.textContent = v.slice(0, pos);
+    if (els.termInputAfter) els.termInputAfter.textContent = v.slice(pos);
+    if (els.termInputLine) els.termInputLine.classList.toggle('no-caret', !t.connected);
+  }
+  function termArmCaret() {
+    if (!els.termCaret) return;
+    els.termCaret.style.animation = 'none';
+    void els.termCaret.offsetWidth;
+    els.termCaret.style.animation = '';
+  }
+  function termSetInput(value) {
+    const t = state.term;
+    const kbd = els.termKbd;
+    const v = String(value == null ? '' : value);
+    t.input = v;
+    t.histIdx = -1;
+    if (kbd) {
+      kbd.value = v;
+      try { kbd.setSelectionRange(v.length, v.length); } catch (_) { /* ignore */ }
+    }
+    termRenderInput();
+    termArmCaret();
+  }
+  function termHistoryStep(dir) {
+    const t = state.term;
+    const kbd = els.termKbd;
+    if (!t.history.length) { focusTermInput(false); return; }
+    if (dir < 0) {
+      if (t.histIdx === -1) {
+        t.draft = kbd ? kbd.value : t.input;
+        t.histIdx = 0;
+      } else if (t.histIdx < t.history.length - 1) {
+        t.histIdx += 1;
+      }
+    } else {
+      if (t.histIdx === -1) { focusTermInput(false); return; }
+      if (t.histIdx > 0) {
+        t.histIdx -= 1;
+      } else {
+        t.histIdx = -1;
+        const d = t.draft || '';
+        t.draft = '';
+        const cur = t.histIdx;
+        termSetInput(d);
+        t.histIdx = cur;
+        focusTermInput(false);
+        return;
+      }
+    }
+    const idx = t.histIdx;
+    termSetInput(t.history[idx] || '');
+    t.histIdx = idx;
+    focusTermInput(false);
+  }
+  function termMoveCaret(delta) {
+    const kbd = els.termKbd;
+    if (!kbd) return;
+    const v = kbd.value;
+    const cur = typeof kbd.selectionStart === 'number' ? kbd.selectionStart : v.length;
+    const next = Math.max(0, Math.min(v.length, cur + delta));
+    try { kbd.setSelectionRange(next, next); } catch (_) { /* ignore */ }
+    state.term.input = v;
+    termRenderInput();
+    termArmCaret();
+  }
+  function focusTermInput(showKeyboard) {
+    const kbd = els.termKbd;
+    if (!kbd) return;
+    try { kbd.focus({ preventScroll: true }); } catch (_) { try { kbd.focus(); } catch (__) { /* ignore */ } }
+    if (showKeyboard) nativeShowKeyboard();
+    termArmCaret();
+  }
+  function updateTermToolbarCtrl() {
+    const btn = els.termToolbar ? els.termToolbar.querySelector('[data-termkey="ctrl"]') : null;
+    if (btn) btn.classList.toggle('ctrl-armed', !!state.term.ctrlArmed);
+  }
+
+  // ---------- 状态条 / 连接
+  function setTermStatus(text, kind, showReconnect) {
+    if (!els.termStatus) return;
+    if (!text) {
+      els.termStatus.hidden = true;
+      els.termStatus.className = 'term-status';
+      if (els.termReconnect) els.termReconnect.hidden = true;
+      return;
+    }
+    els.termStatus.hidden = false;
+    els.termStatus.className = 'term-status' + (kind === 'info' ? ' info' : '');
+    if (els.termStatusText) els.termStatusText.textContent = text;
+    if (els.termReconnect) els.termReconnect.hidden = !showReconnect;
+  }
+  function termWsUrl(shell) {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const q = new URLSearchParams();
+    q.set('shell', shell);
+    if (state.key) q.set('key', state.key);
+    return `${proto}//${location.host}/ws/terminal?${q.toString()}`;
+  }
+  function termDisposeSocket() {
+    const t = state.term;
+    const ws = t.ws;
+    t.ws = null;
+    if (!ws) return;
+    try { ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null; } catch (_) { /* ignore */ }
+    try { if (ws.readyState === 0 || ws.readyState === 1) ws.close(1000, 'client close'); } catch (_) { /* ignore */ }
+  }
+  function termConnect(shell, reset) {
+    const t = state.term;
+    clearTimeout(t.reconnectTimer); t.reconnectTimer = null;
+    termDisposeSocket();
+    termLoadHistoryFor(shell);
+    t.shell = shell;
+    t.connected = false; t.busy = false; t.closing = false;
+    t.lastError = ''; t.lastErrorCode = '';
+    if (reset) {
+      t.out = ''; t.lineBuf = ''; t.cwd = ''; t.home = ''; t.input = '';
+      t.histIdx = -1; t.draft = ''; t.ctrlArmed = false; t.sheetOpen = false;
+    }
+    t.prompt = termPromptFor(shell, t.cwd);
+    if (els.termKbd) els.termKbd.value = t.input || '';
+    if (els.termSheet) els.termSheet.hidden = true;
+    els.termView.hidden = false;
+    els.termView.classList.remove('term-busy', 'term-offline');
+    document.body.style.overflow = 'hidden';
+    if (els.termTitle) els.termTitle.textContent = `命令指示符 · ${TERM_SHELL_LABEL[shell] || shell}`;
+    if (els.termShellSwitch) {
+      els.termShellSwitch.textContent = TERM_SHELL_LABEL[shell] || shell;
+      els.termShellSwitch.disabled = !(termShellAllowed('cmd') && termShellAllowed('powershell'));
+    }
+    updateTermToolbarCtrl();
+    setTermStatus('正在连接主机终端…', 'info', false);
+    renderTermSheet();
+    termRenderOutput(true);
+    termRenderInput();
+    if (!t.open) {
+      t.open = true;
+      try { history.pushState({ cpTerm: shell }, ''); } catch (_) { /* ignore */ }
+    }
+    requestTermViewport();
+    let ws;
+    try {
+      ws = new WebSocket(termWsUrl(shell));
+    } catch (err) {
+      setTermStatus(`无法连接终端：${err.message || err}`, 'error', true);
+      els.termView.classList.add('term-offline');
+      termRenderInput();
+      return;
+    }
+    t.ws = ws;
+    ws.onopen = () => { if (t.ws !== ws) return; };
+    ws.onmessage = (ev) => { if (t.ws !== ws) return; termHandleMessage(ev.data); };
+    ws.onerror = () => { if (t.ws !== ws) return; /* 随后的 onclose 统一处理 */ };
+    ws.onclose = (ev) => {
+      if (t.ws !== ws) return;
+      t.ws = null;
+      t.connected = false;
+      t.busy = false;
+      els.termView.classList.remove('term-busy');
+      els.termView.classList.add('term-offline');
+      termRenderInput();
+      if (t.closing || !t.open) return;
+      if (t.lastError) {
+        setTermStatus(t.lastError, 'error', t.lastErrorCode === 'busy');
+        return;
+      }
+      const reason = ev && ev.code === 1000 ? '终端会话已结束' : '与主机的终端连接已断开';
+      setTermStatus(reason, 'error', true);
+      termEnsureNewline();
+      termPushOut(`\n[${reason}]\n`);
+      termRenderOutput(true);
+    };
+    focusTermInput(true);
+  }
+
+  function termHandleMessage(raw) {
+    const t = state.term;
+    let msg;
+    try { msg = JSON.parse(String(raw)); } catch (_) { return; }
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.t === 'ready') {
+      t.connected = true;
+      t.lastError = ''; t.lastErrorCode = '';
+      t.home = msg.home || '';
+      t.cwd = msg.cwd || t.home || '';
+      t.prompt = termPromptFor(t.shell, t.cwd);
+      t.busy = false;
+      els.termView.classList.remove('term-offline', 'term-busy');
+      setTermStatus('', 'info', false);
+      termRenderInput();
+      termRenderOutput(true);
+      focusTermInput(false);
+    } else if (msg.t === 'out') {
+      if (msg.s) termPushOut(String(msg.s));
+    } else if (msg.t === 'prompt') {
+      t.busy = false;
+      els.termView.classList.remove('term-busy');
+      if (msg.cwd) t.cwd = msg.cwd;
+      t.prompt = termPromptFor(t.shell, t.cwd);
+      termRenderInput();
+      termScheduleRender();
+    } else if (msg.t === 'error') {
+      const text = String(msg.message || '终端出错');
+      if (msg.soft) {
+        termEnsureNewline();
+        termPushOut(`[提示] ${text}\n`);
+        termRenderOutput(true);
+      } else {
+        t.lastError = text;
+        t.lastErrorCode = String(msg.code || '');
+        setTermStatus(text, 'error', t.lastErrorCode === 'busy' || t.lastErrorCode === 'init');
+        termEnsureNewline();
+        termPushOut(`[错误] ${text}\n`);
+        termRenderOutput(true);
+      }
+    } else if (msg.t === 'exit') {
+      t.connected = false;
+      t.busy = false;
+      els.termView.classList.remove('term-busy');
+      els.termView.classList.add('term-offline');
+      termRenderInput();
+    }
+  }
+
+  function openTerminal(shell) {
+    const want = shell === 'cmd' ? 'cmd' : 'powershell';
+    if (!termShellAllowed(want)) {
+      const t = state.terminalInfo || {};
+      if (state.hostOnline === false) showHomeToast('主机当前离线，无法打开命令指示符');
+      else if (t.enabled === false) showHomeToast('主机已关闭命令指示符');
+      else showHomeToast(want === 'cmd' ? '主机已禁用 CMD' : '主机已禁用 PowerShell');
+      return;
+    }
+    termConnect(want, true);
+  }
+
+  function closeTerminal(fromPop) {
+    const t = state.term;
+    if (!t.open) return;
+    t.open = false;
+    t.closing = true;
+    clearTimeout(t.reconnectTimer); t.reconnectTimer = null;
+    termDisposeSocket();
+    t.sheetOpen = false;
+    if (els.termSheet) els.termSheet.hidden = true;
+    if (els.termKbd) { try { els.termKbd.blur(); } catch (_) { /* ignore */ } }
+    nativeHideKeyboard();
+    els.termView.hidden = true;
+    els.termView.style.height = '';
+    els.termView.style.transform = '';
+    els.termKbd && (els.termKbd.value = '');
+    if (state.view === 'home') document.body.style.overflow = '';
+    setTermStatus('', 'info', false);
+    if (!fromPop && history.state && history.state.cpTerm) {
+      try { history.back(); } catch (_) { /* ignore */ }
+    }
+  }
+
+  function termSwitchShell() {
+    const t = state.term;
+    const other = t.shell === 'cmd' ? 'powershell' : 'cmd';
+    if (!termShellAllowed(other)) {
+      showHomeToast(other === 'cmd' ? '主机已禁用 CMD' : '主机已禁用 PowerShell');
+      return;
+    }
+    termConnect(other, true);
+  }
+
+  // ---------- 发送命令 / Ctrl+C / Ctrl 组合键
+  function termSubmit() {
+    const t = state.term;
+    const kbd = els.termKbd;
+    const raw = kbd ? kbd.value : t.input;
+    const line = String(raw == null ? '' : raw).replace(/[\r\n]+/g, ' ').trim();
+    if (!t.connected || !t.ws) return;
+    if (!line) return;
+    if (t.busy) {
+      termEnsureNewline();
+      termPushOut('[提示] 上一条命令仍在运行，可先点 Ctrl+C 中断\n');
+      termRenderOutput(true);
+      return;
+    }
+    // 记录历史（与上一条相同则不重复记录）
+    if (t.history[0] !== line) {
+      t.history.unshift(line);
+      if (t.history.length > 100) t.history.length = 100;
+      termSaveHistory();
+    }
+    t.histIdx = -1; t.draft = '';
+    // 回显命令到输出区
+    termEnsureNewline();
+    termPushOut(`${t.prompt}${line}\n`);
+    try {
+      t.ws.send(JSON.stringify({ t: 'cmd', s: line }));
+    } catch (err) {
+      setTermStatus('发送失败：终端连接已断开', 'error', true);
+      return;
+    }
+    t.busy = true;
+    els.termView.classList.add('term-busy');
+    if (kbd) kbd.value = '';
+    t.input = '';
+    if (els.termKbd) {
+      try { els.termKbd.setSelectionRange(0, 0); } catch (_) { /* ignore */ }
+    }
+    termRenderInput();
+    termRenderOutput(true);
+    termArmCaret();
+  }
+
+  function termCtrlC() {
+    const t = state.term;
+    if (!t.ws || !t.connected) return;
+    if (!t.busy) {
+      if (els.termKbd) els.termKbd.value = '';
+      t.input = '';
+      t.histIdx = -1;
+      termRenderInput();
+      return;
+    }
+    try { t.ws.send(JSON.stringify({ t: 'key', k: 'ctrl+c' })); } catch (_) { /* ignore */ }
+    // 服务端会输出 ^C 并重启 shell，随后发送 prompt 解除 busy 状态
+  }
+
+  function termHandleCtrlKey(ch) {
+    const t = state.term;
+    const c = String(ch || '').toLowerCase();
+    t.ctrlArmed = false;
+    updateTermToolbarCtrl();
+    if (c === 'c') { termCtrlC(); return; }
+    if (c === 'l') {
+      t.out = ''; t.lineBuf = '';
+      termRenderOutput(true);
+      return;
+    }
+    if (c === 'u') {
+      if (els.termKbd) els.termKbd.value = '';
+      t.input = ''; t.histIdx = -1;
+      termRenderInput();
+    }
+  }
+
+  // ---------- 历史面板 / 工具栏
+  function renderTermSheet() {
+    const t = state.term;
+    if (!els.termSheet || !els.termHistoryList) return;
+    els.termSheet.hidden = !t.sheetOpen;
+    if (!t.sheetOpen) return;
+    const list = els.termHistoryList;
+    list.innerHTML = '';
+    const hist = t.history || [];
+    if (!hist.length) {
+      const d = document.createElement('div');
+      d.className = 'term-sheet-empty';
+      d.textContent = '还没有历史命令';
+      list.appendChild(d);
+      return;
+    }
+    for (const cmd of hist) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'term-sheet-item';
+      b.textContent = cmd;
+      b.title = cmd;
+      b.addEventListener('click', () => {
+        const idx = t.history.indexOf(cmd);
+        termSetInput(cmd);
+        t.histIdx = idx;
+        termToggleSheet(false);
+        focusTermInput(true);
+      });
+      list.appendChild(b);
+    }
+  }
+  function termToggleSheet(on) {
+    const t = state.term;
+    t.sheetOpen = typeof on === 'boolean' ? on : !t.sheetOpen;
+    renderTermSheet();
+  }
+  function termScrollBottomDeferred() {
+    setTimeout(() => { if (state.term.open) termScrollBottom(); }, 60);
+  }
+  function requestTermViewport() {
+    if (!els.termView) return;
+    const vv = window.visualViewport;
+    if (vv && state.term.open) {
+      els.termView.style.height = Math.round(vv.height) + 'px';
+      els.termView.style.transform = `translateY(${Math.round(vv.offsetTop || 0)}px)`;
+    }
+    termScrollBottom();
+    termScrollBottomDeferred();
+  }
+  function initTerminalViewport() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const onVV = () => {
+      if (!state.term.open) return;
+      requestTermViewport();
+    };
+    vv.addEventListener('resize', onVV);
+    vv.addEventListener('scroll', onVV);
+  }
+
+  if (els.btnTermPowerShell) els.btnTermPowerShell.addEventListener('click', () => openTerminal('powershell'));
+  if (els.btnTermCmd) els.btnTermCmd.addEventListener('click', () => openTerminal('cmd'));
+  if (els.termBack) els.termBack.addEventListener('click', () => closeTerminal(false));
+  if (els.termShellSwitch) els.termShellSwitch.addEventListener('click', termSwitchShell);
+  if (els.termReconnect) els.termReconnect.addEventListener('click', () => {
+    if (state.term.open) termConnect(state.term.shell, true);
+  });
+  if (els.termHideBar) els.termHideBar.addEventListener('click', () => {
+    const t = state.term;
+    t.toolbarHidden = !t.toolbarHidden;
+    els.termView.classList.toggle('toolbar-hidden', t.toolbarHidden);
+    els.termHideBar.title = t.toolbarHidden ? '显示工具栏' : '收起工具栏';
+    if (t.toolbarHidden && t.sheetOpen) termToggleSheet(false);
+    requestTermViewport();
+  });
+  if (els.termCollapseBtn) els.termCollapseBtn.addEventListener('click', () => {
+    const t = state.term;
+    t.toolbarHidden = true;
+    t.sheetOpen = false;
+    els.termView.classList.add('toolbar-hidden');
+    if (els.termHideBar) els.termHideBar.title = '显示工具栏';
+    renderTermSheet();
+    requestTermViewport();
+  });
+  if (els.termHistoryBtn) els.termHistoryBtn.addEventListener('click', () => {
+    termToggleSheet();
+    focusTermInput(false);
+  });
+  if (els.termKeyboardBtn) els.termKeyboardBtn.addEventListener('click', () => {
+    if (state.term.sheetOpen) termToggleSheet(false);
+    // 已聚焦时再点一次：部分 Android 机型会把隐藏键盘再次拉起
+    const kbd = els.termKbd;
+    if (kbd) { try { kbd.blur(); } catch (_) { /* ignore */ } }
+    setTimeout(() => { focusTermInput(true); termScrollBottomDeferred(); }, 30);
+  });
+  if (els.termSheetClose) els.termSheetClose.addEventListener('click', () => {
+    termToggleSheet(false);
+    focusTermInput(false);
+  });
+  if (els.termHistoryClear) els.termHistoryClear.addEventListener('click', () => {
+    const t = state.term;
+    t.history = [];
+    t.historyByShell[t.shell] = [];
+    t.histIdx = -1; t.draft = '';
+    termSaveHistory();
+    renderTermSheet();
+  });
+
+  if (els.termToolbar) {
+    // 防止点按工具栏按钮时让隐藏输入框失焦（软键盘收起/页面跳动）
+    els.termToolbar.addEventListener('mousedown', (e) => e.preventDefault());
+    els.termToolbar.addEventListener('click', (e) => {
+      const keyBtn = e.target.closest('[data-termkey]');
+      if (!keyBtn) return;
+      const t = state.term;
+      if (t.sheetOpen) termToggleSheet(false);
+      const k = keyBtn.dataset.termkey;
+      if (k === 'up') termHistoryStep(-1);
+      else if (k === 'down') termHistoryStep(1);
+      else if (k === 'left') termMoveCaret(-1);
+      else if (k === 'right') termMoveCaret(1);
+      else if (k === 'ctrlc') {
+        t.ctrlArmed = false;
+        updateTermToolbarCtrl();
+        termCtrlC();
+      } else if (k === 'ctrl') {
+        t.ctrlArmed = !t.ctrlArmed;
+        updateTermToolbarCtrl();
+      }
+      if (k === 'up' || k === 'down') { /* 历史步骤内部已聚焦 */ }
+      focusTermInput(false);
+    });
+  }
+  if (els.termScreen) {
+    els.termScreen.addEventListener('click', () => {
+      // 选中文本准备复制时不抢焦点/不收起面板
+      try {
+        const sel = window.getSelection && window.getSelection();
+        if (sel && String(sel).length > 0) return;
+      } catch (_) { /* ignore */ }
+      if (state.term.sheetOpen) termToggleSheet(false);
+      focusTermInput(true);
+    });
+  }
+  if (els.termKbd) {
+    els.termKbd.addEventListener('input', () => {
+      const t = state.term;
+      const kbd = els.termKbd;
+      if (t.ctrlArmed && kbd.value.length > (t.input || '').length) {
+        const ch = kbd.value.slice(-1);
+        kbd.value = t.input || '';
+        termHandleCtrlKey(ch);
+        termRenderInput();
+        return;
+      }
+      t.input = kbd.value;
+      if (t.histIdx !== -1) t.histIdx = -1;
+      termRenderInput();
+      termArmCaret();
+    });
+    els.termKbd.addEventListener('keydown', (e) => {
+      const t = state.term;
+      if (e.isComposing || e.keyCode === 229) return; // 输入法组字中
+      if (t.ctrlArmed && e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        termHandleCtrlKey(e.key);
+        termRenderInput();
+        return;
+      }
+      if (e.ctrlKey && !e.altKey && !e.metaKey && e.key && e.key.length === 1) {
+        const ch = e.key.toLowerCase();
+        if (ch === 'c') { e.preventDefault(); termCtrlC(); return; }
+        if (ch === 'l') { e.preventDefault(); termHandleCtrlKey('l'); return; }
+        if (ch === 'u') { e.preventDefault(); termHandleCtrlKey('u'); return; }
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (t.ctrlArmed) { t.ctrlArmed = false; updateTermToolbarCtrl(); return; }
+        termSubmit();
+        return;
+      }
+      if (e.key === 'ArrowUp') { e.preventDefault(); termHistoryStep(-1); return; }
+      if (e.key === 'ArrowDown') { e.preventDefault(); termHistoryStep(1); return; }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (t.sheetOpen) termToggleSheet(false);
+        else closeTerminal(false);
+        return;
+      }
+      if (e.key === 'Tab') { e.preventDefault(); return; }
+      if (e.key === 'Backspace' || e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+        // 让浏览器先处理默认编辑行为，再同步输入行（含块光标位置）
+        setTimeout(() => {
+          if (!state.term.open) return;
+          t.input = els.termKbd.value;
+          if (t.histIdx !== -1) t.histIdx = -1;
+          termRenderInput();
+          termArmCaret();
+        }, 0);
+      }
+    });
+    ['keyup', 'click', 'select'].forEach((ev) => {
+      els.termKbd.addEventListener(ev, () => {
+        if (!state.term.open) return;
+        const t = state.term;
+        t.input = els.termKbd.value;
+        termRenderInput();
+      });
+    });
+    els.termKbd.addEventListener('compositionend', () => {
+      if (!state.term.open) return;
+      const t = state.term;
+      t.input = els.termKbd.value;
+      termRenderInput();
+    });
+  }
+  window.addEventListener('popstate', () => {
+    if (state.term.open) closeTerminal(true);
+  });
+
   // ============================================================ 启动
   initVirtualKeyboard();
   applyKeyModeUI();
   updateConnModeUI();
   updateSoundButton();
   initZoomControls();
+  initTerminalViewport();
+  initStreamDraft(DEFAULT_STREAM);
+  renderStreamModal();
+  renderWolPanel();
+  updateTerminalHomeUI();
   window.addEventListener('pagehide', () => {
     try {
       if (state.ws && state.ws.readyState === 1) state.ws.close();
     } catch (err) { /* ignore */ }
+    try { termDisposeSocket(); } catch (err) { /* ignore */ }
   });
 
   // 首页每 4 秒只同步「主机是否在线 / 当前运行的游戏（运行中角标、恢复条）」，游戏卡片图片与标题不重建

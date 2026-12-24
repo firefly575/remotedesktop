@@ -293,3 +293,26 @@ input[type="range"] { width: 100%; accent-color: #8ea6ff; height: 22px; cursor: 
   .gi-line { flex-wrap: wrap; }
   .gi-line label { width: auto; text-align: left; }
 }
+
+/* ---------------- 命令指示符 / 远程开机 设置卡片 ---------------- */
+.form input[type="number"], .form input[type="password"] {
+  width: 100%; padding: 8px 11px; border-radius: 10px; outline: none;
+  background: rgba(6, 10, 22, 0.74); color: var(--text);
+  border: 1px solid var(--line); font-size: 13px; transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.form input[type="number"]:focus, .form input[type="password"]:focus {
+  border-color: rgba(140, 165, 255, 0.75); box-shadow: 0 0 0 3px rgba(109, 139, 255, 0.18);
+}
+.field-row { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+.field-row .field { flex: 1; min-width: 130px; }
+.hint code { font-family: var(--mono); font-size: 11.5px; padding: 1px 5px; border-radius: 5px; background: rgba(109, 139, 255, 0.14); color: #c6d3ff; }
+.wol-cands { display: flex; flex-direction: column; gap: 6px; }
+.wol-cands:empty { display: none; }
+.wol-cand {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 7px 10px; border-radius: 10px; border: 1px solid var(--line);
+  background: rgba(6, 10, 22, 0.5); font-size: 12px; color: var(--muted);
+}
+.wol-cand b { color: #dbe4fb; font-weight: 650; }
+.wol-cand code { font-family: var(--mono); font-size: 11.5px; color: #a9baf0; }
+.wol-cand button { flex: none; }

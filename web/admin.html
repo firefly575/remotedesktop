@@ -169,6 +169,68 @@
           <p class="hint">密码留空时玩家只需输入令牌，玩家端不会显示密码框；填写密码后则令牌和密码都要正确。验证通过后凭证绑定其来源 IP、10 分钟内有效。此凭证与上方访问口令互相独立，游戏模式不受影响。</p>
         </div>
       </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>命令指示符</h2>
+          <span class="tag" id="termStatTag">终端</span>
+        </div>
+        <div class="form">
+          <label class="check"><input type="checkbox" id="cfgTermEnabled"><span>启用命令指示符（玩家端「设置 → 命令指示符」可打开独立终端页面）</span></label>
+          <label class="check"><input type="checkbox" id="cfgTermCmd"><span>允许 CMD 命令提示符（cmd.exe）</span></label>
+          <label class="check"><input type="checkbox" id="cfgTermPs"><span>允许 PowerShell（powershell.exe）</span></label>
+          <label class="field">
+            <span>终端起始目录（留空 = 启动终端的用户主目录）</span>
+            <input type="text" id="cfgTermCwd" placeholder="例如 C:\Users\你的用户名" autocomplete="off" spellcheck="false" maxlength="400">
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span>最大并发会话数（1~8）</span>
+              <input type="number" id="cfgTermMax" min="1" max="8" step="1" value="4">
+            </label>
+            <label class="field">
+              <span>空闲超时（分钟，1~720）</span>
+              <input type="number" id="cfgTermIdle" min="1" max="720" step="1" value="15">
+            </label>
+          </div>
+          <div class="form-actions">
+            <button class="btn primary" id="btnSaveTerm">保存终端设置</button>
+            <span class="saved-tip" id="termTip">已保存 ✓</span>
+          </div>
+          <p class="hint">命令指示符只传输终端文本（WebSocket <code>/ws/terminal</code>），不抓取主机画面，也不依赖显卡/串流编码器。终端以服务端当前用户权限运行，玩家可执行该用户能执行的任意命令——请仅把访问口令发给你信任的人。主机离线时无法使用。</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>远程开机</h2>
+          <span class="tag" id="wolProtoTag">Wake-on-LAN</span>
+        </div>
+        <div class="form">
+          <label class="check"><input type="checkbox" id="cfgWolEnabled"><span>启用远程开机（允许玩家端发送唤醒数据包）</span></label>
+          <label class="field">
+            <span>目标网卡 MAC 地址（留空 = 自动探测主机主网卡）</span>
+            <input type="text" id="cfgWolMac" placeholder="例如 AA:BB:CC:DD:EE:FF" autocomplete="off" spellcheck="false" maxlength="40">
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span>广播地址（留空 = 自动识别当前网段）</span>
+              <input type="text" id="cfgWolBroadcast" placeholder="例如 192.168.1.255" autocomplete="off" spellcheck="false" maxlength="40">
+            </label>
+            <label class="field" style="max-width:130px">
+              <span>UDP 端口</span>
+              <input type="number" id="cfgWolPort" min="1" max="65535" step="1" value="9">
+            </label>
+          </div>
+          <div class="wol-cands" id="wolCandidates"></div>
+          <div class="form-actions">
+            <button class="btn primary" id="btnSaveWol">保存开机设置</button>
+            <button class="btn ghost" id="btnTestWol">发送测试唤醒包</button>
+            <span class="saved-tip" id="wolTip">已保存 ✓</span>
+          </div>
+          <p class="hint">远程开机通过局域网 UDP 广播发送 102 字节的 Magic Packet。主机关机后服务不会运行，所以网页端只能在主机在线时唤醒（例如远程重启后）；若要真正「关机状态下用手机开机」，请使用 FIREFLY Android App：设置页会把 MAC 与广播地址缓存到本机，主机离线错误页可直接从手机发送唤醒包。需在主机 BIOS/网卡驱动中开启 Wake-on-LAN，并使用有线网卡。</p>
+        </div>
+      </div>
     </section>
 
     <!-- 日志 -->

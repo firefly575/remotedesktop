@@ -34,6 +34,15 @@ import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.Toast;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
 /**
  * FIREFLY 云游戏 · 手机端（Android WebView 壳）
@@ -44,6 +53,9 @@ public class MainActivity extends Activity {
     private static final String DEFAULT_URL = "https://127.0.0.1:9443/";
     private static final String PREFS = "firefly";
     private static final String KEY_SERVER_URL = "server_url";
+    private static final String KEY_WOL_MAC = "wol_mac";
+    private static final String KEY_WOL_BROADCAST = "wol_broadcast";
+    private static final String KEY_WOL_PORT = "wol_port";
     private static final int REQ_FILE = 1001;
     private static final int BG_COLOR = 0xFF070B16;
 
@@ -112,6 +124,10 @@ public class MainActivity extends Activity {
                 Uri uri = request.getUrl();
                 String scheme = uri == null ? "" : String.valueOf(uri.getScheme());
                 if ("firefly".equals(scheme)) {
+                    if ("wake".equals(uri.getHost())) {
+                        wakeHostFromErrorPage();
+                        return true;
+                    }
                     showSetupDialog();
                     return true;
                 }
@@ -362,6 +378,222 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        /** 缓存远程开机配置（设置页读取 /api/wol 后调用），主机离线时错误页可直接从手机发唤醒包 */
+        @JavascriptInterface
+        public void saveWolConfig(String mac, String broadcast, String port) {
+            try {
+                if (prefs == null) prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+                String norm = normalizeMac(mac);
+                String bc = isValidIpv4(broadcast) ? broadcast.trim() : "";
+                int p = 9;
+                try {
+                    int v = Integer.parseInt(String.valueOf(port).trim());
+                    if (v >= 1 && v <= 65535) p = v;
+                } catch (Exception ignored) { }
+                SharedPreferences.Editor ed = prefs.edit();
+                if (!norm.isEmpty()) ed.putString(KEY_WOL_MAC, norm);
+                ed.putString(KEY_WOL_BROADCAST, bc);
+                ed.putInt(KEY_WOL_PORT, p);
+                ed.apply();
+            } catch (Throwable ignored) { }
+        }
+
+        /** 从手机直接发送 Wake-on-LAN Magic Packet（返回 JSON 字符串：{ok, mac, targets, port, packets} 或 {ok:false, error}） */
+        @JavascriptInterface
+        public String wakeOnLan(String mac, String broadcast, String port) {
+            String m = normalizeMac(mac);
+            String b = broadcast == null ? "" : broadcast.trim();
+            try {
+                if (prefs == null) prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+                if (m.isEmpty()) m = prefs.getString(KEY_WOL_MAC, "");
+                if (b.isEmpty()) b = prefs.getString(KEY_WOL_BROADCAST, "");
+                int p = 0;
+                try {
+                    p = Integer.parseInt(String.valueOf(port).trim());
+                } catch (Exception ignored) { }
+                if (p < 1 || p > 65535) p = prefs.getInt(KEY_WOL_PORT, 9);
+                return sendWol(m, b, String.valueOf(p));
+            } catch (Throwable e) {
+                return "{\"ok\":false,\"error\":\"发送失败\"}";
+            }
+        }
+
+        /** 读取本机缓存的远程开机配置（JSON 字符串） */
+        @JavascriptInterface
+        public String getWolConfig() {
+            try {
+                if (prefs == null) prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+                JSONObject o = new JSONObject();
+                o.put("mac", prefs.getString(KEY_WOL_MAC, ""));
+                o.put("broadcast", prefs.getString(KEY_WOL_BROADCAST, ""));
+                o.put("port", prefs.getInt(KEY_WOL_PORT, 9));
+                return o.toString();
+            } catch (Throwable e) {
+                return "{}";
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 远程开机（Wake-on-LAN）
+
+    /** 规范化 MAC：接受 aa:bb:cc:dd:ee:ff / aa-bb-.. / aabbccddeeff；非法返回空串 */
+    private static String normalizeMac(String raw) {
+        if (raw == null) return "";
+        String hex = raw.replaceAll("[^0-9A-Fa-f]", "").toLowerCase();
+        if (hex.length() != 12 || hex.equals("000000000000") || hex.equals("ffffffffffff")) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 12; i += 2) {
+            if (i > 0) sb.append(':');
+            sb.append(hex, i, i + 2);
+        }
+        return sb.toString();
+    }
+
+    private static boolean isValidIpv4(String raw) {
+        if (raw == null) return false;
+        String s = raw.trim();
+        if (!s.matches("^\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$")) return false;
+        String[] parts = s.split("\\.");
+        for (String p : parts) {
+            try {
+                int n = Integer.parseInt(p);
+                if (n < 0 || n > 255) return false;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 构造 102 字节 Magic Packet：6 字节 0xFF + 16 次重复 MAC */
+    private static byte[] buildMagicPacket(String mac) {
+        String norm = normalizeMac(mac);
+        if (norm.isEmpty()) return null;
+        byte[] packet = new byte[102];
+        Arrays.fill(packet, 0, 6, (byte) 0xFF);
+        String[] parts = norm.split(":");
+        for (int i = 0; i < 16; i++) {
+            for (int j = 0; j < 6; j++) {
+                packet[6 + i * 6 + j] = (byte) Integer.parseInt(parts[j], 16);
+            }
+        }
+        return packet;
+    }
+
+    /** 发送 Magic Packet（广播地址 + 255.255.255.255 兜底，重复 3 次，间隔 90ms），返回 JSON 结果 */
+    private static String sendWol(String macRaw, String broadcastRaw, String portRaw) {
+        JSONObject out = new JSONObject();
+        try {
+            String mac = normalizeMac(macRaw);
+            if (mac.isEmpty()) {
+                out.put("ok", false);
+                out.put("error", "MAC 地址格式不正确");
+                return out.toString();
+            }
+            int port = 9;
+            try {
+                int v = Integer.parseInt(String.valueOf(portRaw).trim());
+                if (v >= 1 && v <= 65535) port = v;
+            } catch (Exception ignored) { }
+            List<String> targets = new ArrayList<String>();
+            String b = broadcastRaw == null ? "" : broadcastRaw.trim();
+            if (isValidIpv4(b)) targets.add(b);
+            if (!targets.contains("255.255.255.255")) targets.add("255.255.255.255");
+            byte[] packet = buildMagicPacket(mac);
+            if (packet == null) {
+                out.put("ok", false);
+                out.put("error", "无法构造唤醒包");
+                return out.toString();
+            }
+            int packets = 0;
+            String lastErr = "";
+            DatagramSocket sock = new DatagramSocket();
+            try {
+                sock.setBroadcast(true);
+                for (int r = 0; r < 3; r++) {
+                    for (String t : targets) {
+                        try {
+                            DatagramPacket dp = new DatagramPacket(packet, packet.length, InetAddress.getByName(t), port);
+                            sock.send(dp);
+                            packets++;
+                        } catch (Throwable e) {
+                            lastErr = e.getMessage() == null ? e.toString() : e.getMessage();
+                        }
+                    }
+                    if (r < 2) {
+                        try { Thread.sleep(90); } catch (InterruptedException ignored) { }
+                    }
+                }
+            } finally {
+                try { sock.close(); } catch (Exception ignored) { }
+            }
+            if (packets <= 0) {
+                out.put("ok", false);
+                out.put("error", lastErr.isEmpty() ? "发送失败（请检查手机与主机是否在同一局域网）" : lastErr);
+                return out.toString();
+            }
+            JSONArray arr = new JSONArray();
+            for (String t : targets) arr.put(t);
+            out.put("ok", true);
+            out.put("mac", mac);
+            out.put("targets", arr);
+            out.put("port", port);
+            out.put("packets", packets);
+            return out.toString();
+        } catch (Throwable e) {
+            try {
+                out.put("ok", false);
+                out.put("error", e.getMessage() == null ? "发送失败" : e.getMessage());
+            } catch (Exception ignored) { }
+            return out.toString();
+        }
+    }
+
+    /** 主机离线错误页：用本机缓存的配置从手机直接发送唤醒包，随后延时重连 */
+    private void wakeHostFromErrorPage() {
+        try {
+            if (prefs == null) prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            final String mac = prefs.getString(KEY_WOL_MAC, "");
+            final String bc = prefs.getString(KEY_WOL_BROADCAST, "");
+            final int port = prefs.getInt(KEY_WOL_PORT, 9);
+            if (normalizeMac(mac).isEmpty()) {
+                Toast.makeText(this, "尚未缓存远程开机配置，请先连接主机并在「设置 → 远程开机」保存一次", Toast.LENGTH_LONG).show();
+                return;
+            }
+            Toast.makeText(this, "正在从手机发送唤醒数据包…", Toast.LENGTH_SHORT).show();
+            final String target = currentUrl != null && !currentUrl.isEmpty() ? currentUrl : "";
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    final String res = sendWol(mac, bc, String.valueOf(port));
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            boolean ok = false;
+                            String err = "发送失败";
+                            try {
+                                JSONObject o = new JSONObject(res);
+                                ok = o.optBoolean("ok", false);
+                                err = o.optString("error", err);
+                            } catch (Exception ignored) { }
+                            if (ok) {
+                                Toast.makeText(MainActivity.this, "唤醒包已发送，等待主机开机后自动重连…", Toast.LENGTH_LONG).show();
+                                if (webView != null && !target.isEmpty()) {
+                                    webView.postDelayed(new Runnable() {
+                                        @Override public void run() {
+                                            if (webView != null && !target.isEmpty()) webView.loadUrl(target);
+                                        }
+                                    }, 15000);
+                                }
+                            } else {
+                                Toast.makeText(MainActivity.this, "唤醒失败：" + err, Toast.LENGTH_LONG).show();
+                            }
+                        }
+                    });
+                }
+            }, "firefly-wol").start();
+        } catch (Throwable e) {
+            Toast.makeText(this, "唤醒失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     private void showSoftKeyboard() {
@@ -432,15 +664,27 @@ public class MainActivity extends Activity {
 
     private void showErrorPage(String desc) {
         String target = currentUrl != null && !currentUrl.isEmpty() ? currentUrl : DEFAULT_URL;
+        String wolMac = "";
+        try {
+            if (prefs == null) prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            wolMac = normalizeMac(prefs.getString(KEY_WOL_MAC, ""));
+        } catch (Exception ignored) { }
+        String wolHtml = "";
+        if (!wolMac.isEmpty()) {
+            wolHtml = "<a class='wake' href='firefly://wake'>⚡ 局域网唤醒主机</a>"
+                    + "<div class='wolhint'>将从手机向 " + TextUtils.htmlEncode(wolMac) + " 发送 Wake-on-LAN 唤醒包</div>";
+        }
         String html = "<!doctype html><html><head><meta charset='utf-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                + "<style>body{background:#070b16;color:#e8edff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center}"
-                + "div{max-width:82vw}p{color:#9aa8cc;font-size:14px;line-height:1.7;word-break:break-all}"
+                + "<style>body{background:#070b16;color:#e8edff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center}"
+                + "div{max-width:82vw;padding:24px 0}p{color:#9aa8cc;font-size:14px;line-height:1.7;word-break:break-all}"
                 + "a{display:inline-block;margin:18px 6px 0;padding:12px 26px;border-radius:12px;background:#6d8bff;color:#fff;text-decoration:none;font-weight:700}"
-                + "a.ghost{background:#1a2440;color:#cbd6ff}</style></head><body><div>"
+                + "a.ghost{background:#1a2440;color:#cbd6ff}a.wake{background:#1f9d6b;color:#fff}"
+                + ".wolhint{margin-top:10px;color:#7f8fb5;font-size:12px;line-height:1.5;word-break:break-all}</style></head><body><div>"
                 + "<h2>无法连接主机</h2><p>" + TextUtils.htmlEncode(target) + "<br>"
                 + TextUtils.htmlEncode(desc) + "<br>请确认手机与主机在同一 Wi-Fi（内网直连）或已连接 Tailscale，且主机上的云游戏服务端正在运行。</p>"
                 + "<a href='" + target + "'>重新连接</a>"
+                + wolHtml
                 + "<a class='ghost' href='firefly://setup'>修改主机地址</a></div></body></html>";
         webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
     }

@@ -18,6 +18,13 @@
     cfgDesktopEnabled: $('cfgDesktopEnabled'), cfgDesktopToken: $('cfgDesktopToken'),
     cfgDesktopPassword: $('cfgDesktopPassword'), btnSaveDesktopAuth: $('btnSaveDesktopAuth'),
     desktopAuthTip: $('desktopAuthTip'),
+    termStatTag: $('termStatTag'),
+    cfgTermEnabled: $('cfgTermEnabled'), cfgTermCmd: $('cfgTermCmd'), cfgTermPs: $('cfgTermPs'),
+    cfgTermCwd: $('cfgTermCwd'), cfgTermMax: $('cfgTermMax'), cfgTermIdle: $('cfgTermIdle'),
+    btnSaveTerm: $('btnSaveTerm'), termTip: $('termTip'),
+    cfgWolEnabled: $('cfgWolEnabled'), cfgWolMac: $('cfgWolMac'), cfgWolBroadcast: $('cfgWolBroadcast'),
+    cfgWolPort: $('cfgWolPort'), wolCandidates: $('wolCandidates'),
+    btnSaveWol: $('btnSaveWol'), btnTestWol: $('btnTestWol'), wolTip: $('wolTip'),
     logBox: $('logBox'), btnRefreshLog: $('btnRefreshLog'),
     scanModal: $('scanModal'), scanClose: $('scanClose'), scanDir: $('scanDir'), scanGo: $('scanGo'),
     scanStatus: $('scanStatus'), scanList: $('scanList'), scanCount: $('scanCount'),
@@ -159,6 +166,14 @@
       els.encError.hidden = true;
     }
 
+    // 命令指示符在线会话数
+    if (els.termStatTag) {
+      const tp = st.terminal || {};
+      els.termStatTag.textContent = tp.enabled === false
+        ? '已关闭'
+        : `终端会话 ${tp.activeSessions || 0}/${tp.maxSessions || 4}`;
+    }
+
     // 玩家入口
     if (els.playerUrl.value !== st.playerUrl) els.playerUrl.value = st.playerUrl;
     const qrSrc = '/api/admin/qr.svg?text=' + encodeURIComponent(st.playerUrl);
@@ -193,6 +208,53 @@
     els.cfgDesktopEnabled.checked = da.enabled !== false;
     els.cfgDesktopToken.value = da.token || '';
     els.cfgDesktopPassword.value = da.password || '';
+
+    // 命令指示符
+    const tm = (st.config && st.config.terminal) || {};
+    if (els.cfgTermEnabled) {
+      els.cfgTermEnabled.checked = tm.enabled !== false;
+      els.cfgTermCmd.checked = tm.allowCmd !== false;
+      els.cfgTermPs.checked = tm.allowPowerShell !== false;
+      els.cfgTermCwd.value = tm.cwd || '';
+      els.cfgTermMax.value = String(tm.maxSessions || 4);
+      els.cfgTermIdle.value = String(Math.max(1, Math.round((tm.idleTimeoutMs || 900000) / 60000)));
+    }
+
+    // 远程开机
+    const wl = (st.config && st.config.wol) || {};
+    const wi = st.wol || {};
+    if (els.cfgWolEnabled) {
+      els.cfgWolEnabled.checked = wl.enabled !== false;
+      els.cfgWolMac.value = wl.mac || '';
+      els.cfgWolBroadcast.value = wl.broadcast || '';
+      els.cfgWolPort.value = String(wl.port || 9);
+      renderWolCandidates(wi);
+    }
+  }
+
+  function renderWolCandidates(wi) {
+    const box = els.wolCandidates;
+    if (!box) return;
+    box.innerHTML = '';
+    const list = (wi && Array.isArray(wi.interfaces)) ? wi.interfaces.filter((x) => !x.virtual && x.mac) : [];
+    if (!list.length) return;
+    const tip = el('div', { class: 'wol-cand' }, el('span', { text: '检测到的主机网卡（点击可填入）：' }));
+    box.appendChild(tip);
+    for (const it of list) {
+      const row = el('div', { class: 'wol-cand' });
+      const info = el('span', {});
+      info.appendChild(el('b', { text: it.name || '网卡' }));
+      info.appendChild(document.createTextNode(' · '));
+      info.appendChild(el('code', { text: `${it.ip || '-'} · ${it.mac}${it.broadcast ? ' · ' + it.broadcast : ''}` }));
+      const useBtn = el('button', { class: 'btn ghost sm', type: 'button', text: '填入' });
+      useBtn.addEventListener('click', () => {
+        els.cfgWolMac.value = it.mac || '';
+        if (it.broadcast) els.cfgWolBroadcast.value = it.broadcast;
+      });
+      row.appendChild(info);
+      row.appendChild(useBtn);
+      box.appendChild(row);
+    }
   }
 
   // ============================================================ 白名单
@@ -454,6 +516,62 @@
     }
   }
 
+  async function saveTerminal() {
+    const idleMin = parseInt(els.cfgTermIdle.value, 10);
+    const terminal = {
+      enabled: els.cfgTermEnabled.checked,
+      allowCmd: els.cfgTermCmd.checked,
+      allowPowerShell: els.cfgTermPs.checked,
+      cwd: els.cfgTermCwd.value.trim(),
+      maxSessions: parseInt(els.cfgTermMax.value, 10),
+      idleTimeoutMs: (Number.isFinite(idleMin) ? idleMin : 15) * 60000,
+    };
+    try {
+      const st = await api('/api/admin/config', { method: 'POST', body: JSON.stringify({ terminal }) });
+      S.st = st;
+      fillConfig(st);
+      renderStatuses(st);
+      flashTip(els.termTip);
+      toast(terminal.enabled ? '命令指示符设置已保存' : '已关闭命令指示符');
+    } catch (err) {
+      toast(err.message || '保存失败', true);
+    }
+  }
+
+  async function saveWol() {
+    const wol = {
+      enabled: els.cfgWolEnabled.checked,
+      mac: els.cfgWolMac.value.trim(),
+      broadcast: els.cfgWolBroadcast.value.trim(),
+      port: parseInt(els.cfgWolPort.value, 10),
+    };
+    try {
+      const st = await api('/api/admin/config', { method: 'POST', body: JSON.stringify({ wol }) });
+      S.st = st;
+      fillConfig(st);
+      renderStatuses(st);
+      flashTip(els.wolTip);
+      toast(wol.enabled ? '远程开机设置已保存' : '已关闭远程开机');
+    } catch (err) {
+      toast(err.message || '保存失败', true);
+    }
+  }
+
+  async function testWol() {
+    if (!window.confirm('向主机网卡发送一组测试唤醒数据包？当前主机不会关机，仅用于验证配置。')) return;
+    const payload = {
+      mac: els.cfgWolMac.value.trim(),
+      broadcast: els.cfgWolBroadcast.value.trim(),
+      port: parseInt(els.cfgWolPort.value, 10),
+    };
+    try {
+      const r = await api('/api/wol', { method: 'POST', body: JSON.stringify(payload) });
+      toast(`已发送 ${r.packets} 个唤醒包 → ${(r.targets || []).join('、')}:${r.port}`);
+    } catch (err) {
+      toast(err.message || '发送失败', true);
+    }
+  }
+
   async function loadLog() {
     try {
       const d = await api('/api/admin/log?lines=140');
@@ -530,6 +648,14 @@
   els.btnSaveStream.addEventListener('click', saveStream);
   els.btnSaveKey.addEventListener('click', saveKey);
   els.cfgKey.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveKey(); } });
+
+  els.btnSaveTerm.addEventListener('click', saveTerminal);
+  els.cfgTermCwd.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveTerminal(); } });
+  els.btnSaveWol.addEventListener('click', saveWol);
+  els.btnTestWol.addEventListener('click', testWol);
+  for (const inp of [els.cfgWolMac, els.cfgWolBroadcast, els.cfgWolPort]) {
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveWol(); } });
+  }
 
   els.btnRefreshLog.addEventListener('click', loadLog);
 

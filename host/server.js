@@ -30,6 +30,8 @@ const vhid = require('./lib/vhid');
 const wtLib = require('./lib/wt');
 const audio = require('./lib/audio');
 const audioEp = require('./lib/audioendpoint');
+const terminalLib = require('./lib/terminal');
+const wol = require('./lib/wol');
 
 const fsp = fs.promises;
 const DEFAULT_UPLOAD_DIR = path.join(os.homedir(), 'Downloads', 'CloudPlayUploads');
@@ -83,6 +85,8 @@ let wtInfo = { enabled: false, port: 0, host: '', certPath: '', keyPath: '' };
 // 直连 HTTPS（IPv6/局域网 IP 访问用）：自签证书，手机首次访问需点“高级→继续前往”
 let directHttpsPort = 0;
 let directHttpsServer = null;
+// 命令指示符（手机端独立终端）：/ws/terminal 的 WebSocket 会话管理
+let terminalHub = null;
 // 控制电脑（虚拟桌面）期间是否把虚拟屏切成了主屏（让虚拟桌面拥有图标和任务栏）
 let desktopVirtualPrimary = false;
 // 游戏模式「只转发游戏声音」：把非游戏进程的音频会话静音（只恢复我们自己静音过的会话）
@@ -299,6 +303,82 @@ function invalidateRectCache() { rectCache.clear(); }
 function inputFlags() {
   const c = (config && config.input) || {};
   return { coalesce: c.coalesce !== false, datagram: c.datagram !== false };
+}
+
+/** 命令指示符对玩家公开的开关信息（不含任何命令/目录细节之外的数据） */
+function terminalPublicInfo() {
+  const t = (config && config.terminal) || {};
+  const enabled = t.enabled !== false;
+  return {
+    enabled,
+    cmd: enabled && t.allowCmd !== false,
+    powershell: enabled && t.allowPowerShell !== false,
+    activeSessions: terminalHub ? terminalHub.activeCount() : 0,
+    maxSessions: Math.max(1, Math.min(8, parseInt(t.maxSessions, 10) || 4)),
+  };
+}
+
+function wolPublicInfo() {
+  return wol.publicInfo((config && config.wol) || {});
+}
+
+function directoryExists(p) {
+  try { return !!p && fs.statSync(p).isDirectory(); } catch (_) { return false; }
+}
+
+/** 校验 terminal 配置；返回 { value } 或 { error }，不修改现有配置 */
+function validateTerminalSettings(body) {
+  const t = config.terminal;
+  const next = { enabled: !!t.enabled, allowCmd: !!t.allowCmd, allowPowerShell: !!t.allowPowerShell, cwd: t.cwd, maxSessions: t.maxSessions, idleTimeoutMs: t.idleTimeoutMs };
+  if (!body || typeof body !== 'object') return { value: next };
+  if ('cwd' in body) {
+    const cwd = String(body.cwd || '').trim().slice(0, 400);
+    if (cwd && !directoryExists(cwd)) return { error: `起始目录不存在：${cwd}` };
+    next.cwd = cwd;
+  }
+  if ('maxSessions' in body) {
+    const n = parseInt(body.maxSessions, 10);
+    if (!Number.isFinite(n) || n < 1 || n > 8) return { error: '终端并发会话数必须是 1~8' };
+    next.maxSessions = n;
+  }
+  if ('idleTimeoutMs' in body) {
+    const n = parseInt(body.idleTimeoutMs, 10);
+    if (!Number.isFinite(n) || n < 60000 || n > 12 * 3600 * 1000) return { error: '终端空闲超时必须在 1 分钟 ~ 12 小时之间' };
+    next.idleTimeoutMs = n;
+  }
+  if ('enabled' in body) next.enabled = !!body.enabled;
+  if ('allowCmd' in body) next.allowCmd = !!body.allowCmd;
+  if ('allowPowerShell' in body) next.allowPowerShell = !!body.allowPowerShell;
+  return { value: next };
+}
+
+/** 校验 wol 配置；返回 { value } 或 { error }，不修改现有配置 */
+function validateWolSettings(body) {
+  const w = config.wol;
+  const next = { enabled: w.enabled !== false, mac: w.mac || '', broadcast: w.broadcast || '', port: w.port || 9 };
+  if (!body || typeof body !== 'object') return { value: next };
+  if ('mac' in body) {
+    const raw = String(body.mac || '').trim();
+    if (raw) {
+      const norm = wol.normalizeMac(raw);
+      if (!norm) return { error: 'MAC 地址格式不正确（例如 AA:BB:CC:DD:EE:FF）' };
+      next.mac = norm;
+    } else {
+      next.mac = '';
+    }
+  }
+  if ('broadcast' in body) {
+    const raw = String(body.broadcast || '').trim();
+    if (raw && !wol.isValidIpv4(raw)) return { error: '广播地址格式不正确（例如 192.168.1.255）' };
+    next.broadcast = raw;
+  }
+  if ('port' in body) {
+    const n = parseInt(body.port, 10);
+    if (!Number.isFinite(n) || n < 1 || n > 65535) return { error: '端口必须是 1~65535' };
+    next.port = n;
+  }
+  if ('enabled' in body) next.enabled = !!body.enabled;
+  return { value: next };
 }
 
 function desktopTargetRect(target) {
@@ -903,6 +983,12 @@ function adminState() {
     vhid: vhid.status(),
     audio: audio.status(),
     audioSessions: sessionMuter.status(),
+    terminal: terminalPublicInfo(),
+    wol: Object.assign({}, wolPublicInfo(), {
+      interfaces: wol.listCandidates().map((x) => ({
+        name: x.name, ip: x.ip, mac: x.mac, broadcast: x.broadcast, virtual: x.virtual,
+      })),
+    }),
     startedAt: Math.floor(startedAt / 1000),
     uptime: Math.floor((Date.now() - startedAt) / 1000),
     dataDir: util.DATA_DIR,
@@ -1001,6 +1087,8 @@ async function handleRequest(req, res) {
       directHttpsPort,
       input: inputFlags(),
       audio: audio.isEnabled(),
+      terminal: terminalPublicInfo(),
+      wol: { enabled: wolPublicInfo().enabled, available: !!wolPublicInfo().mac },
       viaTailnet: isTailscaleClient(req),
       uploadDir: uploadDir(),
       displays: displaysInfo(),
@@ -1038,6 +1126,66 @@ async function handleRequest(req, res) {
     const patch = body.stream && typeof body.stream === 'object' ? body.stream : body;
     const changed = applyStreamUpdate(patch, 'player');
     return json(res, 200, { ok: true, changed, stream: publicStreamInfo() });
+  }
+
+  // ---------- 远程开机（Wake-on-LAN） ----------
+  if (p === '/api/wol' && method === 'GET') {
+    if (!playerAllowed(req, url)) return json(res, 401, { error: '需要访问口令', code: 'auth' });
+    return json(res, 200, { ok: true, wol: wolPublicInfo() });
+  }
+  if (p === '/api/wol/config' && method === 'POST') {
+    // 保存 WOL 配置需要访问口令（与终端等价的控制权；本机访问自动放行）
+    if (!playerAllowed(req, url)) return json(res, 401, { error: '需要访问口令', code: 'auth' });
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+    const check = validateWolSettings(body);
+    if (check.error) return json(res, 400, { error: check.error });
+    config.wol = check.value;
+    util.saveJson(util.CONFIG_PATH, config);
+    log.info(`wol config saved by player (${remoteIp(req)}): mac=${config.wol.mac || '(auto)'} broadcast=${config.wol.broadcast || '(auto)'} port=${config.wol.port}`);
+    return json(res, 200, { ok: true, wol: wolPublicInfo() });
+  }
+  if (p === '/api/wol' && method === 'POST') {
+    if (!playerAllowed(req, url)) return json(res, 401, { error: '需要访问口令', code: 'auth' });
+    // 允许请求体临时覆盖已保存的 MAC/广播/端口（不写回配置），方便玩家在设置页填完直接唤醒
+    let body = {};
+    try { body = await readJsonBody(req); } catch (_) { body = {}; }
+    const base = Object.assign({}, config.wol || {});
+    if (body && typeof body === 'object') {
+      if ('mac' in body) {
+        const raw = String(body.mac || '').trim();
+        if (raw) {
+          const norm = wol.normalizeMac(raw);
+          if (!norm) return json(res, 400, { error: 'MAC 地址格式不正确（例如 AA:BB:CC:DD:EE:FF）' });
+          base.mac = norm;
+        }
+      }
+      if ('broadcast' in body) {
+        const raw = String(body.broadcast || '').trim();
+        if (raw && !wol.isValidIpv4(raw)) return json(res, 400, { error: '广播地址格式不正确（例如 192.168.1.255）' });
+        base.broadcast = raw;
+      }
+      if ('port' in body) {
+        const n = parseInt(body.port, 10);
+        if (!Number.isFinite(n) || n < 1 || n > 65535) return json(res, 400, { error: '端口必须是 1~65535' });
+        base.port = n;
+      }
+    }
+    const eff = wol.effectiveConfig(base);
+    if (!eff.enabled) return json(res, 403, { error: '主机已关闭远程开机', code: 'disabled' });
+    if (!eff.mac) return json(res, 400, { error: '未配置目标网卡 MAC 地址，请先在主机管理台填写' });
+    try {
+      const r = await wol.sendMagicPacket({ mac: eff.mac, broadcast: eff.broadcast, port: eff.port, repeats: 3 });
+      log.info(`wol magic packet sent for player (${remoteIp(req)}): mac=${r.mac} targets=${r.targets.join(',')} port=${r.port} packets=${r.packets}`);
+      return json(res, 200, { ok: true, mac: r.mac, targets: r.targets, port: r.port, packets: r.packets });
+    } catch (err) {
+      log.warn(`wol send failed: ${err.message || err}`);
+      return json(res, 500, { error: err.message || '发送失败' });
+    }
   }
 
   // ---------- 文件传输：浏览电脑目录 / 下载电脑文件 / 上传手机文件 ----------
@@ -1340,6 +1488,12 @@ async function handleRequest(req, res) {
       } catch (err) {
         return json(res, 400, { error: err.message });
       }
+      const termCheck = (body.terminal && typeof body.terminal === 'object') ? validateTerminalSettings(body.terminal) : null;
+      if (termCheck && termCheck.error) return json(res, 400, { error: termCheck.error });
+      const wolCheck = (body.wol && typeof body.wol === 'object') ? validateWolSettings(body.wol) : null;
+      if (wolCheck && wolCheck.error) return json(res, 400, { error: wolCheck.error });
+      if (termCheck) config.terminal = termCheck.value;
+      if (wolCheck) config.wol = wolCheck.value;
       if ('accessKey' in body) config.accessKey = String(body.accessKey || '').trim().slice(0, 64);
       if (body.desktopAuth && typeof body.desktopAuth === 'object') {
         const da = config.desktopAuth;
@@ -1347,6 +1501,14 @@ async function handleRequest(req, res) {
         if ('token' in body.desktopAuth) da.token = String(body.desktopAuth.token || '').trim().slice(0, 64);
         if ('password' in body.desktopAuth) da.password = String(body.desktopAuth.password || '').slice(0, 128);
         log.info(`desktop auth config saved by admin: enabled=${da.enabled}`);
+      }
+      if (body.terminal && typeof body.terminal === 'object') {
+        const t = config.terminal;
+        log.info(`terminal config saved by admin: enabled=${t.enabled} cmd=${t.allowCmd} powershell=${t.allowPowerShell} maxSessions=${t.maxSessions} cwd=${t.cwd || '(home)'} idleTimeoutMs=${t.idleTimeoutMs}`);
+      }
+      if (body.wol && typeof body.wol === 'object') {
+        const w = config.wol;
+        log.info(`wol config saved by admin: enabled=${w.enabled} mac=${w.mac || '(auto)'} broadcast=${w.broadcast || '(auto)'} port=${w.port}`);
       }
       const bs = body.stream;
       if (bs && typeof bs === 'object') applyStreamUpdate(bs, 'admin');
@@ -1397,6 +1559,15 @@ function setupWebSocket(server) {
       url = new URL(req.url, 'http://localhost');
     } catch (_) {
       socket.destroy();
+      return;
+    }
+    // 命令指示符：独立 WebSocket 终端通道（纯文本，不经过视频串流）
+    if (url.pathname === '/ws/terminal') {
+      if (!terminalHub) {
+        socket.destroy();
+        return;
+      }
+      terminalHub.handleUpgrade(req, socket, head, url);
       return;
     }
     if (url.pathname !== '/ws') {
@@ -1768,6 +1939,12 @@ function main() {
 
   config = util.loadConfig();
   if (argPort) config.port = argPort;
+  terminalHub = terminalLib.createHub({
+    getConfig: () => config,
+    playerAllowed,
+    log,
+    remoteIp,
+  });
   games = util.loadGames();
   try { fs.mkdirSync(uploadDir(), { recursive: true }); } catch (_) { /* 上传时再重试 */ }
 
@@ -2244,6 +2421,7 @@ function main() {
   });
 
   const shutdown = () => {
+    try { if (terminalHub) terminalHub.closeAll(); } catch (_) { /* ignore */ }
     try { runtime.dispose(); } catch (_) { /* ignore */ }
     try { encoder.stop(); } catch (_) { /* ignore */ }
     try { if (wtServer) wtServer.stop(); } catch (_) { /* ignore */ }

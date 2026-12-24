@@ -84,7 +84,9 @@
 | 游戏串流 | 采集游戏窗口客户区，H.264 编码，自适应码率，关键帧约 1.2 秒 |
 | 远程控制 | 采集整块物理/虚拟桌面，输入按桌面坐标映射，不调用游戏启动接口 |
 | 传输 | 优先 WebTransport（QUIC/UDP），失败自动回退 WebSocket |
-| 画质调节 | 玩家端/管理台可实时修改分辨率、帧率、码率、是否叠加主机光标 |
+| 画质调节 | 玩家端/管理台可实时修改分辨率、帧率、码率、是否叠加主机光标（玩家端位于首页「设置」标签页，连接方式也在其中切换） |
+| 命令指示符 | 首页「设置 → 命令指示符」在手机端打开独立终端页面（黑底等宽字体、快捷按键栏），通过 WebSocket `/ws/terminal` 直接执行主机上的 CMD / PowerShell 命令；只传输终端文本，不抓取主机画面，也不依赖串流编码器 |
+| 远程开机 | 基于 Wake-on-LAN：主机在线时网页可发送 Magic Packet；Android App 会把 MAC/广播地址/端口缓存到本机，并在主机离线错误页提供「局域网唤醒主机」按钮（需 BIOS/网卡开启 WOL，Android 与主机同一局域网） |
 | 画面缩放 | 串流设置页可调缩放率（50%~400%，直接输入或 ＋/－ 点按、长按连续缩放）；放大后可用上下左右键（点按/长按连续移动）平移画面，设置页与画面底部浮动盘均可操作，仅本地显示层缩放，不改变主机分辨率与编码 |
 | 白名单 | 只有 `host/data/games.json` 中启用且存在的游戏才能被玩家启动 |
 | 虚拟屏 | 配合 MttVDD，把游戏放到虚拟显示器，主屏仍可正常使用 |
@@ -403,6 +405,20 @@ D:\Games\MyGame\MyGame.exe
     "muteLocal": true,
     "gameOnly": true,
     "wsPort": 0
+  },
+  "terminal": {
+    "enabled": true,
+    "allowCmd": true,
+    "allowPowerShell": true,
+    "cwd": "",
+    "maxSessions": 4,
+    "idleTimeoutMs": 900000
+  },
+  "wol": {
+    "enabled": true,
+    "mac": "",
+    "broadcast": "",
+    "port": 9
   }
 }
 ```
@@ -431,9 +447,47 @@ D:\Games\MyGame\MyGame.exe
 | `audio.muteLocal` | `true` = 采集时静音主机输出（loopbackWithMute） |
 | `audio.gameOnly` | 游戏模式下只转发游戏进程的声音 |
 | `audio.wsPort` | 本机音频采集 WebSocket 端口；0 = 随机 |
+| `terminal.enabled` | 是否启用「命令指示符」（关闭后玩家端入口不可用，`/ws/terminal` 拒绝连接） |
+| `terminal.allowCmd` | 是否允许打开 CMD（`cmd.exe`）会话 |
+| `terminal.allowPowerShell` | 是否允许打开 PowerShell（`powershell.exe`）会话 |
+| `terminal.cwd` | 终端起始目录；留空 = 运行服务端进程的用户主目录。必须是已存在的目录 |
+| `terminal.maxSessions` | 最大并发终端会话数（1~8，默认 4） |
+| `terminal.idleTimeoutMs` | 终端空闲超时（毫秒，默认 900000 = 15 分钟；范围 1 分钟 ~ 12 小时） |
+| `wol.enabled` | 是否允许玩家端发送远程开机 Magic Packet |
+| `wol.mac` | 目标网卡 MAC；留空 = 自动探测主机主网卡的 MAC |
+| `wol.broadcast` | 目标广播地址；留空 = 自动使用主网卡所在网段的广播地址（发送时另会补发 `255.255.255.255`） |
+| `wol.port` | 唤醒包 UDP 端口，默认 9（常见还有 7） |
 | `uac.remote` | 可选，`false` 关闭自动把 UAC 弹窗切到普通桌面 |
 | `httpsPort` | 可选，直连 HTTPS 端口，默认 9443 |
 | `uploadDir` | 可选，玩家上传文件的保存目录，默认 `<用户目录>/Downloads/CloudPlayUploads`；可改成任意绝对路径，例如 `D:/download` |
+
+---
+
+## 命令指示符与远程开机
+
+### 命令指示符（手机端独立终端）
+
+首页第三个标签页「设置」中提供 **命令指示符** 入口（CMD / PowerShell）。打开后是一个独立的终端页面：黑色背景、等宽字体、顶部返回/切换 shell/收起工具栏，底部是快捷按键栏（`↑ ↓ ← →`、`Ctrl+C`、`Ctrl` 前缀键、历史命令面板、呼出键盘与收起按钮），输入行支持中文输入法与左右移动光标。
+
+实现方式与串流完全独立：
+
+- 独立 WebSocket 通道 `/ws/terminal?shell=cmd|powershell`（鉴权与玩家端一致：本机或 `accessKey`；口令通过 `?key=` 传递，因为浏览器 WebSocket 不能自定义请求头）。
+- 每个连接启动一个持久 shell 进程（PowerShell 用 `-EncodedCommand` 运行一段文本 REPL 脚本，设置 UTF-8 输入输出编码并按行读取执行；CMD 使用系统控制台代码页，中文输出/输入均可正常显示）。提示符靠随机 marker 识别当前目录。
+- `Ctrl+C` 通过结束并重启 shell 进程实现（保留上一次所在目录），不会影响主机上的其它进程。
+- 只传终端文本，不截屏、不抓取画面，也不依赖显卡/视频编码器，适合在带宽很差时排障或执行脚本。
+- 会话数上限（`terminal.maxSessions`）、空闲超时（`terminal.idleTimeoutMs`）与开关（`terminal.enabled` / `allowCmd` / `allowPowerShell` / `cwd`）可在管理台或 `config.json` 调整；服务关闭或客户端返回时 `taskkill /T /F` 清理整个进程树。
+
+> 安全提示：终端以服务端进程的当前用户权限运行，玩家可执行该用户能执行的任意命令。
+> **请务必设置不易猜的 `accessKey`，只把入口发给你信任的人**；不需要该功能时在管理台关闭即可。
+
+### 远程开机（Wake-on-LAN）
+
+- 主机侧：`GET /api/wol` 返回当前生效的 MAC / 广播地址 / 端口（留空字段会自动探测本机主网卡）；`POST /api/wol` 由主机发送 Magic Packet；`POST /api/wol/config` 可保存玩家端在设置页填写的 MAC / 广播 / 端口（需要口令）。
+- 玩家端「设置 → 远程开机」可填写目标 MAC、广播地址、UDP 端口并保存；该配置会缓存到浏览器 `localStorage`，同时通过 `FireflyNative.saveWolConfig()` 写入 Android App 的 SharedPreferences。
+- **物理限制**：主机完全关机后，主机上的 Node 服务并不在运行，纯浏览器页面无法在主机离线时被加载或向局域网发包。因此：
+  - 网页端只能在主机在线时发送唤醒包（如远程重启后、定时关机后页面仍打开的情况）；
+  - **Android App** 在主机离线错误页提供「局域网唤醒主机」按钮，直接从手机发送唤醒包（`FireflyNative.wakeOnLan()`，`DatagramSocket` 广播），发送成功后等待约 15 秒自动重连。
+- 需要主板 BIOS 与网卡驱动开启 Wake-on-LAN（通常是有线网卡），且 Android 手机与主机处于同一局域网/VLAN 广播域；跨网段、Tailscale 组网下广播包无法到达主机。
 
 ---
 
@@ -504,6 +558,8 @@ https://[<主机IPv6>]:9443/
 - 调整分辨率、帧率、码率、主机光标；
 - 设置玩家访问口令；
 - 设置「控制电脑」开关、令牌、可选密码；
+- 设置「命令指示符」开关、允许的 shell（CMD / PowerShell）、起始目录、最大并发会话数、空闲超时；
+- 设置「远程开机」开关、目标 MAC、广播地址、UDP 端口，一键填入检测到的主机网卡，并可发送测试唤醒包；
 - 查看运行日志；
 - 生成玩家入口二维码；
 - 诊断开关：虚拟 HID 启停（`/api/admin/vhid`）。
@@ -640,7 +696,8 @@ netstat -ano | findstr :8765
 1. **务必设置 `accessKey`**。留空时，任何能访问 8765 端口的人都可以：
    - 查看游戏白名单；
    - 浏览主机所有盘符、下载任意文件（`/api/fs/*`）；
-   - 上传文件到 `uploadDir`（默认 `<用户目录>/Downloads/CloudPlayUploads`）。
+   - 上传文件到 `uploadDir`（默认 `<用户目录>/Downloads/CloudPlayUploads`）；
+   - 打开「命令指示符」以服务端用户权限执行任意 CMD / PowerShell 命令（`/ws/terminal`），以及修改远程开机配置、发送唤醒包。
 2. **管理台只在本机开放**（`127.0.0.1`），不要把管理台反代到公网。
 3. **控制电脑令牌独立于访问口令**。密码留空时只校验令牌；建议设置一个不易猜的令牌。
 4. **不要直接把 8765 映射到公网**。优先使用 Tailscale、IPv6 防火墙白名单或反向代理 + 认证。
