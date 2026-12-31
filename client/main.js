@@ -1,6 +1,6 @@
 'use strict';
 /**
- * 萤火云游戏 · 玩家端（Windows 桌面壳）
+ * 远程游戏 · 玩家端（Windows 桌面壳）
  *
  * 原理：窗口加载服务端地址（默认地址见下，可在连接设置页修改）。
  * 前端页面由服务端下发，本壳只负责：
@@ -8,7 +8,7 @@
  *   2. 提供一个极简的「连接设置」页，地址不可达时让用户修改
  *   3. 全屏、菜单等桌面体验
  */
-const { app, BrowserWindow, ipcMain, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Menu, nativeTheme } = require('electron');
 const dgram = require('dgram');
 const http = require('http');
 const { execFileSync } = require('child_process');
@@ -44,6 +44,35 @@ const SECURE_ORIGINS = [
 app.commandLine.appendSwitch('unsafely-treat-insecure-origin-as-secure', Array.from(new Set(SECURE_ORIGINS)).join(','));
 app.commandLine.appendSwitch('enable-features', 'WebCodecs');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
+function windowBgColor() {
+  return nativeTheme.shouldUseDarkColors ? '#000000' : '#ffffff';
+}
+
+function isTrustedCertHost(host) {
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return false;
+  if (h === 'localhost' || h === '::1') return true;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return true; // 内网 / Tailscale / 公网 IP 直连（自签 9443）
+  if (h.includes(':')) return true; // IPv6 字面量
+  return /\.(local|lan|home|internal)$/.test(h);
+}
+
+// 自签证书：IP 字面量、内网域名或当前配置的主机（用户主动填写的地址）允许继续加载
+app.on('certificate-error', (event, webContents, url, error, certificate, callback) => {
+  try {
+    const u = new URL(url);
+    const host = String(u.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+    let cfgHost = '';
+    try { cfgHost = new URL(normalizeUrl(loadConfig().url)).hostname.toLowerCase().replace(/^\[|\]$/g, ''); } catch (_) { cfgHost = ''; }
+    if (isTrustedCertHost(host) || (cfgHost && cfgHost === host)) {
+      event.preventDefault();
+      callback(true);
+      return;
+    }
+  } catch (_) { /* ignore */ }
+  callback(false);
+});
 
 // ---------------------------------------------------------------- 配置读写
 // 配置文件：{ url: 服务端地址, wol: { mac, broadcast, port } }
@@ -386,8 +415,8 @@ function createMainWindow(url) {
     height: 800,
     minWidth: 960,
     minHeight: 600,
-    backgroundColor: '#070b16',
-    title: '萤火云游戏',
+    backgroundColor: windowBgColor(),
+    title: '远程游戏',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -399,6 +428,19 @@ function createMainWindow(url) {
   });
 
   mainWindow.loadURL(url);
+
+  mainWindow.webContents.on('did-navigate', (event, navUrl) => {
+    if (!navUrl || !/^https?:\/\//i.test(navUrl)) return;
+    currentUrl = navUrl;
+    try {
+      // 保存时去掉连接方式页跨源携带的临时参数
+      const u = new URL(navUrl);
+      u.searchParams.delete('conn');
+      u.searchParams.delete('tsaddr');
+      u.searchParams.delete('pubaddr');
+      saveConfig({ url: u.toString() });
+    } catch (err) { /* ignore */ }
+  });
 
   mainWindow.webContents.on('did-fail-load', (event, code, desc, validatedURL, isMainFrame) => {
     if (!isMainFrame) return;
@@ -436,6 +478,15 @@ ipcMain.handle('save-url', (event, rawUrl) => {
     app.relaunch();
     app.exit(0);
   }, 300);
+  return { ok: true, url };
+});
+
+// 玩家端连接方式页保存新线路后调用：静默写入配置并更新当前地址（页面自行跳转，无需重启）
+ipcMain.handle('set-server-url', (event, rawUrl) => {
+  const url = normalizeUrl(rawUrl);
+  if (!url) return { ok: false, error: '地址不能为空' };
+  saveConfig({ url });
+  currentUrl = url;
   return { ok: true, url };
 });
 
@@ -514,6 +565,9 @@ if (!gotLock) {
   app.whenReady().then(() => {
     buildMenu();
     startRelayServer();
+    nativeTheme.on('updated', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(windowBgColor());
+    });
     const cfg = loadConfig();
     createMainWindow(cfg.url);
   });

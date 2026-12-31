@@ -1,6 +1,6 @@
 'use strict';
 /**
- * 萤火云游戏 · 桌面采集与 H.264 编码
+ * 远程游戏 · 桌面采集与 H.264 编码
  * ffmpeg(gdigrab 抓屏区间 + draw_mouse 叠加指针 → libx264 超低延迟 baseline) → pipe:1 Annex-B
  * 解析出每个访问单元(Access Unit)，通过事件 'frame' 交给 WebSocket 推给玩家轻端。
  */

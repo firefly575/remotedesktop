@@ -7,7 +7,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.graphics.Color;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
@@ -15,6 +20,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -69,10 +75,9 @@ public class MainActivity extends Activity {
     private static final String KEY_WOL_LAN = "wol_lan_ips";
     private static final String KEY_WOL_PEERS = "wol_peers";
     private static final int REQ_FILE = 1001;
-    private static final int BG_COLOR = 0xFF070B16;
 
     private SharedPreferences prefs;
-    private String currentUrl = "";
+    private volatile String currentUrl = "";
 
     private WebView webView;
     private FrameLayout root;
@@ -86,15 +91,12 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        getWindow().setStatusBarColor(BG_COLOR);
-        getWindow().setNavigationBarColor(BG_COLOR);
 
         root = new FrameLayout(this);
-        root.setBackgroundColor(BG_COLOR);
         WebView.setWebContentsDebuggingEnabled(true);
 
         webView = new WebView(this);
-        webView.setBackgroundColor(BG_COLOR);
+        applyThemeColors();
         webView.setFocusable(true);
         webView.setFocusableInTouchMode(true);
         // 注入原生桥：网页通过 window.FireflyNative 控制横屏/全屏与软键盘
@@ -102,6 +104,22 @@ public class MainActivity extends Activity {
         root.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
+
+        // 「带转发」版本：启动局域网远程开机中继服务（监听 8765，为 Tailscale 上其他设备转发唤醒包）
+        if (RelayService.isRelayEnabled(this)) {
+            try {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    try {
+                        if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1002);
+                        }
+                    } catch (Throwable ignored) { }
+                }
+                Intent relayIntent = new Intent(this, RelayService.class);
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(relayIntent);
+                else startService(relayIntent);
+            } catch (Throwable ignored) { }
+        }
 
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
@@ -152,12 +170,14 @@ public class MainActivity extends Activity {
 
             @Override
             public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-                // 内网直连使用主机自签 HTTPS 证书（192.168/10/172.16-31 私有地址），允许继续；
-                // 其它域名仍然严格校验证书。
+                // 自签证书（内网 / Tailscale / 公网 IP 直连 9443，或当前配置的主机）允许继续；
+                // 其它第三方域名仍然严格校验证书。
                 String url = error != null && error.getUrl() != null ? error.getUrl() : "";
                 String host = "";
                 try { host = Uri.parse(url).getHost(); } catch (Exception ignored) { }
-                if (isPrivateHost(host) || isPrivateHost(hostOf(currentUrl))) {
+                String curHost = hostOf(currentUrl);
+                if (isPrivateHost(host) || isPrivateHost(curHost) || isIpLiteral(host)
+                        || (!host.isEmpty() && host.equalsIgnoreCase(curHost))) {
                     handler.proceed();
                     return;
                 }
@@ -281,7 +301,7 @@ public class MainActivity extends Activity {
         return h.isEmpty() || h.equals("127.0.0.1") || h.equalsIgnoreCase("localhost");
     }
 
-    /** 私有/本机地址（内网直连用自签 HTTPS 证书，允许 WebView 继续加载） */
+    /** 私有/本机/Tailscale 地址（自签 HTTPS 证书，允许 WebView 继续加载） */
     private static boolean isPrivateHost(String host) {
         if (host == null) return false;
         String h = host.toLowerCase();
@@ -291,7 +311,56 @@ public class MainActivity extends Activity {
         if (!m.matches()) return false;
         int a = Integer.parseInt(m.group(1));
         int b = Integer.parseInt(m.group(2));
+        if (a == 100 && b >= 64 && b <= 127) return true; // Tailscale 100.64.0.0/10
         return (a == 192 && b == 168) || a == 10 || (a == 172 && b >= 16 && b <= 31);
+    }
+
+    private static boolean isIpLiteral(String host) {
+        if (host == null) return false;
+        String h = host.trim();
+        if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
+        if (h.isEmpty()) return false;
+        return isValidIpv4(h) || h.contains(":");
+    }
+
+    private boolean isNightMode() {
+        int mode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return mode != Configuration.UI_MODE_NIGHT_NO;
+    }
+
+    private int bgColor() {
+        return isNightMode() ? 0xFF000000 : 0xFFFFFFFF;
+    }
+
+    private void applyBarIconFlags() {
+        try {
+            View decor = getWindow().getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            int lightFlags = 0;
+            if (Build.VERSION.SDK_INT >= 23) lightFlags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (Build.VERSION.SDK_INT >= 26) lightFlags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            if (isNightMode()) flags &= ~lightFlags;
+            else flags |= lightFlags;
+            decor.setSystemUiVisibility(flags);
+        } catch (Throwable ignored) { }
+    }
+
+    /** 应用页面底色跟随系统主题：深色 = 黑色，浅色 = 白色 */
+    private void applyThemeColors() {
+        int bg = bgColor();
+        try {
+            getWindow().setStatusBarColor(bg);
+            getWindow().setNavigationBarColor(bg);
+        } catch (Throwable ignored) { }
+        if (root != null) root.setBackgroundColor(bg);
+        if (webView != null) webView.setBackgroundColor(bg);
+        applyBarIconFlags();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyThemeColors();
     }
 
     private static String normalizeServerUrl(String raw) {
@@ -328,7 +397,7 @@ public class MainActivity extends Activity {
         input.setText(cur);
         new AlertDialog.Builder(this)
                 .setTitle("设置主机地址")
-                .setMessage("填写主机端地址：同一 Wi-Fi 下填内网地址 https://192.168.x.x:9443/；外网用 Tailscale 的 https://xxx.ts.net/")
+                .setMessage("填写主机端地址：同一 Wi-Fi 填内网地址 https://192.168.x.x:9443/；Tailscale 填 https://100.x.y.z:9443/ 或 https://xxx.ts.net/；公网填 https://域名或IP:9443/")
                 .setView(input)
                 .setPositiveButton("保存并连接", (d, w) -> {
                     String u = normalizeServerUrl(input.getText() == null ? "" : input.getText().toString());
@@ -389,6 +458,18 @@ public class MainActivity extends Activity {
                     hideSoftKeyboard();
                 }
             });
+        }
+
+        /** 网页连接方式页保存服务器地址：写入本地配置（页面随后自行跳转，无需重启） */
+        @JavascriptInterface
+        public void saveServerUrl(String raw) {
+            try {
+                final String url = normalizeServerUrl(raw);
+                if (url.isEmpty()) return;
+                currentUrl = url;
+                if (prefs == null) prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+                prefs.edit().putString(KEY_SERVER_URL, url).apply();
+            } catch (Throwable ignored) { }
         }
 
         /** 缓存远程开机配置（设置页读取 /api/wol 后调用），主机离线时错误页可直接从手机发唤醒包 */
@@ -485,7 +566,7 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- 远程开机（Wake-on-LAN）
 
     /** 规范化 MAC：接受 aa:bb:cc:dd:ee:ff / aa-bb-.. / aabbccddeeff；非法返回空串 */
-    private static String normalizeMac(String raw) {
+    static String normalizeMac(String raw) {
         if (raw == null) return "";
         String hex = raw.replaceAll("[^0-9A-Fa-f]", "").toLowerCase();
         if (hex.length() != 12 || hex.equals("000000000000") || hex.equals("ffffffffffff")) return "";
@@ -529,7 +610,7 @@ public class MainActivity extends Activity {
     }
 
     /** 发送 Magic Packet（广播地址 + 255.255.255.255 兜底，重复 3 次，间隔 90ms），返回 JSON 结果 */
-    private static String sendWol(String macRaw, String broadcastRaw, String portRaw) {
+    static String sendWol(String macRaw, String broadcastRaw, String portRaw) {
         JSONObject out = new JSONObject();
         try {
             String mac = normalizeMac(macRaw);
@@ -618,31 +699,98 @@ public class MainActivity extends Activity {
         return ((m >>> 24) & 255) + "." + ((m >>> 16) & 255) + "." + ((m >>> 8) & 255) + "." + (m & 255);
     }
 
+    /** 由本机 IP + 掩码计算所在网段的广播地址（用于中继转发时按局域网广播） */
+    static String broadcastFor(String ip, String mask) {
+        long a = ipv4ToLong(ip);
+        long m = ipv4ToLong(mask);
+        if (a == 0 || m == 0) return "";
+        long bc = (a & m) | (~m & 0xFFFFFFFFL);
+        return ((bc >>> 24) & 255) + "." + ((bc >>> 16) & 255) + "." + ((bc >>> 8) & 255) + "." + (bc & 255);
+    }
+
+    private static final String WOL_LOG_TAG = "FIREFLY_WOL";
+
+    /** 网卡名是否属于 VPN / 蜂窝 / 回环等非局域网接口 */
+    private static boolean isNonLanIface(String nameRaw) {
+        String name = nameRaw == null ? "" : nameRaw.toLowerCase();
+        if (name.isEmpty()) return true;
+        if (name.matches("^(tun|tap|tailscale|rmnet|ccmni|pdp|ppp|dummy|sit|ip6tnl|lo).*")) return true;
+        return name.contains("tailscale") || name.contains("vpn");
+    }
+
+    /** 把 IPv4+前缀长度加入列表（去重；前缀长度异常时按常见 /24 兜底） */
+    private static void addLocalV4(List<String[]> out, String ip, int pl) {
+        if (ip == null) return;
+        int pct = ip.indexOf('%');
+        if (pct >= 0) ip = ip.substring(0, pct);
+        if (!isValidIpv4(ip) || ip.startsWith("169.254.")) return;
+        if (pl < 1 || pl > 32) pl = 24;
+        for (String[] x : out) if (x[0].equals(ip)) return;
+        out.add(new String[]{ ip, prefixToMask(pl) });
+    }
+
     /** 本机物理局域网网卡（排除回环 / VPN / 蜂窝）的 IPv4 与掩码 */
-    private static List<String[]> localIpv4List() {
+    static List<String[]> localIpv4List(Context ctx) {
         List<String[]> out = new ArrayList<String[]>();
+        // 1) 系统 ConnectivityManager / LinkProperties（Wi-Fi、以太网最可靠，前缀长度准确）
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                List<LinkProperties> lps = new ArrayList<LinkProperties>();
+                try {
+                    Network active = cm.getActiveNetwork();
+                    LinkProperties alp = active == null ? null : cm.getLinkProperties(active);
+                    if (alp != null) lps.add(alp);
+                } catch (Throwable ignored) { }
+                try {
+                    Network[] nets = cm.getAllNetworks();
+                    if (nets != null) {
+                        for (Network n : nets) {
+                            try {
+                                LinkProperties lp = cm.getLinkProperties(n);
+                                if (lp != null && !lps.contains(lp)) lps.add(lp);
+                            } catch (Throwable ignored) { }
+                        }
+                    }
+                } catch (Throwable ignored) { }
+                for (LinkProperties lp : lps) {
+                    try {
+                        if (lp == null) continue;
+                        if (isNonLanIface(lp.getInterfaceName())) continue;
+                        List<LinkAddress> addrs = lp.getLinkAddresses();
+                        if (addrs == null) continue;
+                        for (LinkAddress la : addrs) {
+                            if (la == null || la.getAddress() == null) continue;
+                            if (!(la.getAddress() instanceof Inet4Address)) continue;
+                            addLocalV4(out, la.getAddress().getHostAddress(), la.getPrefixLength());
+                        }
+                    } catch (Throwable ignored) { }
+                }
+            }
+        } catch (Throwable ignored) { }
+        // 2) NetworkInterface 兜底（每个接口独立 try/catch，避免个别虚拟网卡异常中断整个枚举）
         try {
             Enumeration<NetworkInterface> ifs = NetworkInterface.getNetworkInterfaces();
-            if (ifs == null) return out;
-            while (ifs.hasMoreElements()) {
-                NetworkInterface nif = ifs.nextElement();
-                if (nif == null || !nif.isUp() || nif.isLoopback()) continue;
-                String name = nif.getName() == null ? "" : nif.getName().toLowerCase();
-                if (name.matches("^(tun|tap|tailscale|rmnet|ccmni|pdp|ppp|dummy|sit|ip6tnl).*")) continue;
-                if (name.contains("tailscale") || name.contains("vpn")) continue;
-                List<InterfaceAddress> addrs = nif.getInterfaceAddresses();
-                if (addrs == null) continue;
-                for (InterfaceAddress ia : addrs) {
-                    if (ia == null || ia.getAddress() == null) continue;
-                    if (!(ia.getAddress() instanceof Inet4Address)) continue;
-                    String ip = ia.getAddress().getHostAddress();
-                    if (ip == null) continue;
-                    int pct = ip.indexOf('%');
-                    if (pct >= 0) ip = ip.substring(0, pct);
-                    if (!isValidIpv4(ip) || ip.startsWith("169.254.")) continue;
-                    int pl = ia.getNetworkPrefixLength();
-                    if (pl < 1 || pl > 32) continue;
-                    out.add(new String[]{ ip, prefixToMask(pl) });
+            if (ifs != null) {
+                while (ifs.hasMoreElements()) {
+                    NetworkInterface nif;
+                    try { nif = ifs.nextElement(); } catch (Throwable e) { continue; }
+                    if (nif == null) continue;
+                    try {
+                        String name = nif.getName();
+                        if (isNonLanIface(name)) continue;
+                        if (nif.isLoopback()) continue;
+                        boolean up = true;
+                        try { up = nif.isUp(); } catch (Throwable e) { up = true; }
+                        if (!up) continue;
+                        List<InterfaceAddress> addrs = nif.getInterfaceAddresses();
+                        if (addrs == null) continue;
+                        for (InterfaceAddress ia : addrs) {
+                            if (ia == null || ia.getAddress() == null) continue;
+                            if (!(ia.getAddress() instanceof Inet4Address)) continue;
+                            addLocalV4(out, ia.getAddress().getHostAddress(), ia.getNetworkPrefixLength());
+                        }
+                    } catch (Throwable ignored) { }
                 }
             }
         } catch (Throwable ignored) { }
@@ -650,9 +798,9 @@ public class MainActivity extends Activity {
     }
 
     /** 本机是否与主机在同一局域网（按本机网卡掩码判断主机任一局域网 IP 是否同网段） */
-    private static boolean isLocalOnSameLan(List<String> hostLanIps) {
+    private boolean isLocalOnSameLan(List<String> hostLanIps) {
         if (hostLanIps == null || hostLanIps.isEmpty()) return false;
-        List<String[]> locals = localIpv4List();
+        List<String[]> locals = localIpv4List(this);
         for (String[] l : locals) {
             long lN = ipv4ToLong(l[0]);
             long mN = ipv4ToLong(l[1]);
@@ -759,13 +907,21 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) { }
 
-            // 1) 同局域网直接发；没有缓存主机局域网信息时也按旧逻辑直接广播
-            if (hostLan.isEmpty() || isLocalOnSameLan(hostLan)) {
+            List<String[]> locals = localIpv4List(this);
+            List<String> localIps = new ArrayList<String>();
+            for (String[] l : locals) localIps.add(l[0]);
+            boolean sameLan = isLocalOnSameLan(hostLan);
+            Log.i(WOL_LOG_TAG, "wake start: mac=" + mac + " port=" + port + " hostLan=" + hostLan + " localIps=" + localIps + " sameLan=" + sameLan);
+
+            // 1) 同局域网直接发；没有缓存主机局域网信息、或本机网卡信息获取失败时也按旧逻辑直接广播
+            if (hostLan.isEmpty() || sameLan || locals.isEmpty()) {
                 JSONObject r = new JSONObject(sendWol(mac, broadcastRaw, String.valueOf(port)));
                 if (r.optBoolean("ok", false)) {
                     r.put("mode", "lan");
+                    Log.i(WOL_LOG_TAG, "direct send ok: " + r);
                     return r.toString();
                 }
+                Log.w(WOL_LOG_TAG, "direct send failed: " + r);
                 if (hostLan.isEmpty()) return r.toString();
             }
 
@@ -785,7 +941,9 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) { }
 
             for (String[] peer : peers) {
+                Log.i(WOL_LOG_TAG, "probe relay peer " + peer[0] + " (" + peer[1] + ")");
                 JSONObject info = relayJson(peer[0], "GET", "/api/wol/relay-info", null, 1600);
+                Log.i(WOL_LOG_TAG, "relay-info " + peer[0] + " -> " + (info == null ? "null" : info.toString()));
                 if (info == null || !info.optBoolean("ok", false)) continue;
                 if (info.has("relay") && !info.optBoolean("relay", true)) continue;
                 List<String> peerLan = new ArrayList<String>();
@@ -821,6 +979,11 @@ public class MainActivity extends Activity {
             out.put("ok", false);
             out.put("code", "no-lan-peer");
             out.put("error", "无设备和电脑在同一局域网");
+            try {
+                out.put("localIps", new JSONArray(localIps));
+                out.put("hostLan", new JSONArray(hostLan));
+            } catch (Exception ignored) { }
+            Log.w(WOL_LOG_TAG, "no-lan-peer: hostLan=" + hostLan + " localIps=" + localIps);
             return out.toString();
         } catch (Throwable e) {
             try {
@@ -934,6 +1097,7 @@ public class MainActivity extends Activity {
         } else {
             decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
         }
+        applyBarIconFlags();
     }
 
     private void hideCustomViewInternal() {
@@ -963,11 +1127,14 @@ public class MainActivity extends Activity {
                     : "同局域网时直接从手机发送唤醒包；否则由与主机同一局域网的在线设备转发（目标 " + TextUtils.htmlEncode(wolMac) + "）") + "</div>";
         String html = "<!doctype html><html><head><meta charset='utf-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                + "<style>body{background:#070b16;color:#e8edff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center}"
-                + "div{max-width:82vw;padding:24px 0}p{color:#9aa8cc;font-size:14px;line-height:1.7;word-break:break-all}"
-                + "a{display:inline-block;margin:18px 6px 0;padding:12px 26px;border-radius:12px;background:#6d8bff;color:#fff;text-decoration:none;font-weight:700}"
-                + "a.ghost{background:#1a2440;color:#cbd6ff}a.wake{background:#1f9d6b;color:#fff}"
-                + ".wolhint{margin-top:10px;color:#7f8fb5;font-size:12px;line-height:1.5;word-break:break-all}</style></head><body><div>"
+                + "<meta name='color-scheme' content='dark light'>"
+                + "<style>body{background:#000000;color:#ededf0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center}"
+                + "div{max-width:82vw;padding:24px 0}h2{font-size:20px;font-weight:600}p{color:#969aa4;font-size:14px;line-height:1.7;word-break:break-all}"
+                + "a{display:inline-block;margin:18px 6px 0;padding:11px 24px;border-radius:8px;background:#4c86f0;color:#fff;text-decoration:none;font-weight:600}"
+                + "a.ghost{background:#1a1c1f;color:#ededf0}a.wake{background:#2f6f57;color:#fff}"
+                + ".wolhint{margin-top:10px;color:#969aa4;font-size:12px;line-height:1.5;word-break:break-all}"
+                + "@media (prefers-color-scheme: light){body{background:#ffffff;color:#14161a}p,.wolhint{color:#69707b}"
+                + "a{background:#2f6fe0;color:#fff}a.ghost{background:#ebeef1;color:#14161a}a.wake{background:#2f6f57;color:#fff}}</style></head><body><div>"
                 + "<h2>无法连接主机</h2><p>" + TextUtils.htmlEncode(target) + "<br>"
                 + TextUtils.htmlEncode(desc) + "<br>请确认手机与主机在同一 Wi-Fi（内网直连）或已连接 Tailscale，且主机上的云游戏服务端正在运行。</p>"
                 + "<a href='" + target + "'>重新连接</a>"

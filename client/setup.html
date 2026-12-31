@@ -3,28 +3,51 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>连接设置 · 萤火云游戏</title>
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <title>连接设置 · 远程游戏</title>
   <style>
     :root {
-      --bg: #070b16;
-      --card: #0e1526;
-      --line: #1e2a44;
-      --txt: #e6ecff;
-      --sub: #8b96b8;
-      --acc: #5b8cff;
-      --acc2: #7c5bff;
-      --ok: #38d39f;
-      --bad: #ff6b6b;
+      color-scheme: dark;
+      --bg: #000000;
+      --card: #111214;
+      --field: #0b0c0e;
+      --line: #26292e;
+      --txt: #ededf0;
+      --sub: #969aa4;
+      --ghost: #1a1c1f;
+      --ghost-hover: #24272c;
+      --ghost-text: #d4d7de;
+      --acc: #4c86f0;
+      --acc-hover: #6095f5;
+      --ok: #4cc38a;
+      --bad: #e5646e;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        color-scheme: light;
+        --bg: #ffffff;
+        --card: #f5f6f7;
+        --field: #ffffff;
+        --line: #d9dce2;
+        --txt: #14161a;
+        --sub: #69707b;
+        --ghost: #ebeef1;
+        --ghost-hover: #dfe3e8;
+        --ghost-text: #333840;
+        --acc: #2f6fe0;
+        --acc-hover: #235ec8;
+        --ok: #168354;
+        --bad: #c93441;
+      }
     }
     * { box-sizing: border-box; }
     html, body { min-height: 100%; }
     body {
       margin: 0;
       font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-      background:
-        radial-gradient(1200px 600px at 20% -10%, rgba(91,140,255,.18), transparent 60%),
-        radial-gradient(900px 500px at 90% 110%, rgba(124,91,255,.16), transparent 60%),
-        var(--bg);
+      background: var(--bg);
       color: var(--txt);
       display: flex;
       align-items: center;
@@ -33,35 +56,33 @@
     }
     .card {
       width: 100%;
-      max-width: 520px;
+      max-width: 500px;
       background: var(--card);
-      border: 1px solid var(--line);
-      border-radius: 18px;
-      padding: 36px 34px;
-      box-shadow: 0 20px 60px rgba(0,0,0,.5);
+      border: none;
+      border-radius: 12px;
+      padding: 32px 30px;
     }
     .logo {
       display: flex;
       align-items: center;
-      gap: 14px;
+      gap: 13px;
       margin-bottom: 8px;
     }
     .logo .mark {
-      width: 46px; height: 46px;
-      border-radius: 12px;
-      background: linear-gradient(135deg, var(--acc), var(--acc2));
+      width: 42px; height: 42px;
+      border-radius: 9px;
+      background: var(--acc);
       display: flex; align-items: center; justify-content: center;
-      font-size: 24px;
-      box-shadow: 0 8px 24px rgba(91,140,255,.4);
+      font-size: 21px;
     }
-    .logo h1 { font-size: 20px; margin: 0; font-weight: 700; }
-    .logo p { margin: 2px 0 0; font-size: 12px; color: var(--sub); letter-spacing: .5px; }
+    .logo h1 { font-size: 19px; margin: 0; font-weight: 600; }
+    .logo p { margin: 2px 0 0; font-size: 12px; color: var(--sub); letter-spacing: 0; }
     .hint {
       margin: 18px 0;
-      padding: 12px 16px;
-      border-radius: 10px;
-      background: rgba(255,107,107,.08);
-      border: 1px solid rgba(255,107,107,.25);
+      padding: 11px 14px;
+      border-radius: 8px;
+      background: rgba(229, 100, 110, 0.14);
+      border: none;
       color: var(--bad);
       font-size: 13px;
       line-height: 1.6;
@@ -76,12 +97,12 @@
     }
     input[type="text"] {
       width: 100%;
-      padding: 13px 14px;
-      font-size: 15px;
+      padding: 12px 13px;
+      font-size: 14px;
       color: var(--txt);
-      background: #0a101f;
+      background: var(--field);
       border: 1px solid var(--line);
-      border-radius: 10px;
+      border-radius: 8px;
       outline: none;
       transition: border-color .15s;
     }
@@ -94,37 +115,37 @@
     }
     .row {
       display: flex;
-      gap: 12px;
-      margin-top: 24px;
+      gap: 10px;
+      margin-top: 22px;
       flex-wrap: wrap;
     }
     button {
       flex: 1;
-      padding: 13px;
-      font-size: 15px;
-      border-radius: 10px;
+      padding: 11px 13px;
+      font-size: 14px;
+      border-radius: 8px;
       border: none;
       cursor: pointer;
       font-weight: 600;
-      transition: transform .1s, opacity .15s;
+      transition: background .15s, opacity .15s;
     }
-    button:active { transform: translateY(1px); }
+    button:active { opacity: .85; }
     .primary {
-      background: linear-gradient(135deg, var(--acc), var(--acc2));
+      background: var(--acc);
       color: #fff;
-      box-shadow: 0 8px 20px rgba(91,140,255,.35);
     }
+    .primary:hover { background: var(--acc-hover); }
     .ghost {
-      background: transparent;
-      color: var(--sub);
-      border: 1px solid var(--line);
+      background: var(--ghost);
+      color: var(--ghost-text);
     }
+    .ghost:hover { background: var(--ghost-hover); }
     .wake {
-      background: linear-gradient(135deg, #1f9d6b, #2bbd83);
+      background: #2f6f57;
       color: #fff;
-      box-shadow: 0 8px 20px rgba(31, 157, 107, .3);
     }
-    .wake:disabled { opacity: .6; cursor: default; }
+    .wake:hover { background: #367f64; }
+    .wake:disabled { opacity: .55; cursor: default; }
     .status { font-size: 13px; margin-top: 14px; min-height: 18px; }
     .status.ok { color: var(--ok); }
     .status.bad { color: var(--bad); }
@@ -135,7 +156,7 @@
     <div class="logo">
       <div class="mark">萤</div>
       <div>
-        <h1>萤火云游戏</h1>
+        <h1>远程游戏</h1>
         <p>FIREFLY CLOUD PLAY · 连接设置</p>
       </div>
     </div>
@@ -145,8 +166,8 @@
     <label for="url">服务端地址</label>
     <input type="text" id="url" placeholder="http://<主机TailscaleIP>:8765/" spellcheck="false">
     <div class="tip">
-      填主机（服务端）的地址，例如 <b>http://100.x.y.z:8765/</b>。<br>
-      需先在本机安装并登录 Tailscale、加入与主机同一个网络，才能连通。
+      填主机（服务端）的地址，例如 <b>https://100.x.y.z:9443/</b>（Tailscale）或 <b>https://域名或IP/</b>（公网）。<br>
+      Tailscale 连接需本机已登录并加入与主机同一网络；内网与公网线路可在连接后于「设置 → 连接方式」中选择。
     </div>
 
     <div class="row">

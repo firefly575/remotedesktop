@@ -1,6 +1,6 @@
 'use strict';
 /**
- * 萤火云游戏 · 主机游戏运行时
+ * 远程游戏 · 主机游戏运行时
  * 白名单游戏的启动 / 窗口定位 / 前台聚焦 / 输入注入 / 退出监测 / 结束
  */
 const fs = require('fs');
@@ -24,8 +24,28 @@ class GameRuntime {
     this.wheelAcc = 0;
     this._lastFocusTryAt = 0;
     this._launching = false;
+    this.audioHooks = null;
     this._timer = setInterval(() => this._tick(), 800);
     if (this._timer.unref) this._timer.unref();
+  }
+
+  /** 声音路由钩子：{ prepare(game, exe), started(game, pid), stopped(game, reason) } */
+  setAudioHooks(hooks) {
+    const h = hooks || {};
+    this.audioHooks = {
+      prepare: typeof h.prepare === 'function' ? h.prepare : null,
+      started: typeof h.started === 'function' ? h.started : null,
+      stopped: typeof h.stopped === 'function' ? h.stopped : null,
+    };
+  }
+
+  _callAudio(name, ...args) {
+    try {
+      const fn = this.audioHooks && this.audioHooks[name];
+      if (fn) fn(...args);
+    } catch (err) {
+      log.warn(`audio hook ${name} failed:`, (err && err.message) || err);
+    }
   }
 
   dispose() {
@@ -66,6 +86,13 @@ class GameRuntime {
   /** 启动游戏前切到虚拟屏为主屏（游戏以原生分辨率在虚拟屏启动）；桌面图标/任务栏保持正常显示 */
   _activateVirtual(entry) {
     try {
+      // 虚拟屏的分辨率 / 缩放倍率先对齐物理屏（MttVDD 重建后可能回到默认 200% 缩放）
+      try {
+        if (typeof displays.ensureVirtualMatchesPhysical === 'function') {
+          const mr = displays.ensureVirtualMatchesPhysical();
+          if (mr && (mr.resolutionChanged || mr.scaleChanged)) log.info(`virtual monitor matched to physical: ${mr.physical.width}x${mr.physical.height} scale ${mr.physical.scale || '?'}%`);
+        }
+      } catch (_) { /* ignore */ }
       const vr = displays.ensureVirtualPrimary();
       if (!vr.ok) {
         log.warn('virtual display not available, game will run on physical display:', vr.reason || ('code ' + vr.code));
@@ -364,6 +391,9 @@ class GameRuntime {
       beforePids = new Set();
     }
 
+    // 声音路由：启动前预写该游戏 exe 的默认输出策略（虚拟声卡模式且开启转发游戏声音时）
+    this._callAudio('prepare', game, exe);
+
     return new Promise((resolve, reject) => {
       let child;
       try {
@@ -378,6 +408,7 @@ class GameRuntime {
           child = spawn(exe, args, { cwd, detached: false, windowsHide: false, stdio: 'ignore' });
         }
       } catch (err) {
+        this._callAudio('stopped', game, 'spawn failed');
         this._restorePrimary(dispState);
         reject(this._friendlyError(err));
         return;
@@ -414,12 +445,14 @@ class GameRuntime {
         this._focusFails = 0;
         this.active = entry;
         log.info(`launched game "${game.name}" pid=${child.pid} exe=${exe} target=${target}`);
+        this._callAudio('started', entry.game, child.pid);
         this._startFindWindow(entry);
         resolve(this.state());
       });
       child.once('error', (err) => {
         if (!settled) {
           settled = true;
+          this._callAudio('stopped', game, 'launch failed');
           this._restorePrimary(dispState);
           reject(this._friendlyError(err));
           return;
@@ -427,6 +460,7 @@ class GameRuntime {
         log.warn('game process error:', err.message);
         if (this.active && this.active.child === child) {
           const entry = this.active;
+          this._callAudio('stopped', entry.game, 'process error');
           this._restorePrimary(entry);
           this._clear(entry);
           this.onGameChange(false, entry.game);
@@ -468,6 +502,7 @@ class GameRuntime {
     this._focusFails = 0;
     this.active = entry;
     log.info(`adopted running game "${game.name}" pid=${entry.pid}`);
+    this._callAudio('started', entry.game, entry.pid);
     this._startFindWindow(entry);
     return this.state();
   }
@@ -489,7 +524,8 @@ class GameRuntime {
     const tick = () => {
       entry.findTimer = null;
       if (this.active !== entry) return;
-      const hwnd = win.findGameWindow(new Set([entry.pid]), util.windowTokens(entry.game), entry.before, entry.beforePids);
+      const hwnd = win.findGameWindow(new Set([entry.pid]), util.windowTokens(entry.game), entry.before, entry.beforePids,
+        { allowPreexisting: !!entry.exited });
       if (hwnd) {
         if (entry.hwnd !== hwnd) entry.hwndFoundAt = Date.now();
         entry.hwnd = hwnd;
@@ -517,7 +553,8 @@ class GameRuntime {
   _refind(entry) {
     // 启动器交接 / UAC 授权等待 / Steam 拉起游戏可能比较久，放宽到 120 秒（.url/.lnk 180 秒）内允许「启动后新出现的大窗口」兜底
     const allowNew = Date.now() - entry.startedAt < (entry.isLink ? 180000 : 120000);
-    const hwnd = win.findGameWindow(new Set([entry.pid]), util.windowTokens(entry.game), allowNew ? entry.before : null, entry.beforePids);
+    const hwnd = win.findGameWindow(new Set([entry.pid]), util.windowTokens(entry.game), allowNew ? entry.before : null, entry.beforePids,
+      { allowPreexisting: !!entry.exited });
     if (hwnd && hwnd !== entry.hwnd) {
       entry.hwnd = hwnd;
       entry.hwndFoundAt = Date.now();
@@ -592,6 +629,7 @@ class GameRuntime {
         }
         if (entry.exitTime != null && Date.now() - entry.exitTime > 5000) {
           const game = entry.game;
+          this._callAudio('stopped', game, 'game exited');
           this._restorePrimary(entry);
           this._clear(entry);
           log.info('game exited:', game.name);
@@ -648,6 +686,7 @@ class GameRuntime {
       }
     }
     this._restorePrimary(entry);
+    this._callAudio('stopped', entry.game, 'game stopped');
     log.info('stopped game "' + entry.game.name + '"');
     return true;
   }
@@ -686,6 +725,10 @@ class GameRuntime {
     const desktop = !!(opts && opts.desktop); // 控制电脑：不聚焦/不依赖任何游戏窗口，直接操作主机当前桌面
     const desktopRect = opts && opts.desktopRect && Number(opts.desktopRect.width) > 0 && Number(opts.desktopRect.height) > 0
       ? opts.desktopRect : null;
+    // 游戏模式：实际被采集并送进画面的窗口矩形（已裁剪到所在显示器内，且视频按它的比例等比缩放+补黑边）。
+    // 玩家端按这块矩形的比例换算触控坐标，主机也按它注入，窗口超出显示器被裁剪时也不会错位。
+    const gameRect = !desktop && opts && opts.gameRect && Number(opts.gameRect.width) > 8 && Number(opts.gameRect.height) > 8
+      ? opts.gameRect : null;
     const hwnd = desktop ? 0 : this.ensureFocus();
     const hidReady = () => vhidMod.vhid.ready || vhidMod.open();
     if (t === 'm') {
@@ -709,6 +752,10 @@ class GameRuntime {
           else if (action === 'down') win.mouseButton(button, true, x, y, 0);
           else if (action === 'up') win.mouseButton(button, false, x, y, 0);
         }
+      } else if (gameRect) {
+        if (action === 'move') win.mouseMoveToRect(gameRect, x, y);
+        else if (action === 'down') win.mouseButtonInRect(button, true, x, y, gameRect);
+        else if (action === 'up') win.mouseButtonInRect(button, false, x, y, gameRect);
       } else if (action === 'move') win.mouseMoveTo(hwnd, x, y);
       else if (action === 'down') win.mouseButton(button, true, x, y, hwnd);
       else if (action === 'up') win.mouseButton(button, false, x, y, hwnd);

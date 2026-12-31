@@ -1,6 +1,6 @@
 'use strict';
 /**
- * 萤火云游戏 · Windows 音频端点 / 音频会话控制（koffi 调 COM，无原生编译依赖）
+ * 远程游戏 · Windows 音频端点 / 音频会话控制（koffi 调 COM，无原生编译依赖）
  *
  * 用途：
  *   1) 读写「默认输出端点」的静音状态（IAudioEndpointVolume::GetMute/SetMute）：

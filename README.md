@@ -47,7 +47,7 @@
 | 平台 | 文件 | 大小 | 说明 |
 | --- | --- | --- | --- |
 | Android | [`FIREFLY.apk`](https://github.com/firefly575/remotedesktop/releases/download/v1.0.0/FIREFLY.apk) | 约 0.4 MB | Android WebView 客户端（最低 Android 7.0），安装后填写主机地址 |
-| Windows | [`FIREFLY-PC-Player-1.0.0.exe`](https://github.com/firefly575/remotedesktop/releases/download/v1.0.0/FIREFLY-PC-Player-1.0.0.exe) | 约 74 MB | Electron 桌面播放器（萤火云游戏·玩家端），便携版免安装 |
+| Windows | [`FIREFLY-PC-Player-1.0.0.exe`](https://github.com/firefly575/remotedesktop/releases/download/v1.0.0/FIREFLY-PC-Player-1.0.0.exe) | 约 74 MB | Electron 桌面播放器（远程游戏·玩家端），便携版免安装 |
 
 - 发布页：[Releases · v1.0.0](https://github.com/firefly575/remotedesktop/releases/tag/v1.0.0)
 - 校验值（SHA-256）：
@@ -93,7 +93,7 @@
 | 桌面窗口 | 首页「设置 → 桌面窗口」按主屏/虚拟屏列出当前打开的软件窗口；可把窗口移到另一块屏幕（`POST /api/windows/move`），或结束对应软件（`POST /api/windows/kill`，系统关键进程受保护） |
 | 画面缩放 | 串流设置页可调缩放率（50%~400%，直接输入或 ＋/－ 点按、长按连续缩放）；放大后可用上下左右键（点按/长按连续移动）平移画面，设置页与画面底部浮动盘均可操作，仅本地显示层缩放，不改变主机分辨率与编码 |
 | 白名单 | 只有 `host/data/games.json` 中启用且存在的游戏才能被玩家启动 |
-| 虚拟屏 | 配合 MttVDD，把游戏放到虚拟显示器，主屏仍可正常使用 |
+| 虚拟屏 | 配合 MttVDD，把游戏放到虚拟显示器，主屏仍可正常使用；远程控制选「虚拟桌面」时默认保持物理屏为主屏（物理桌面图标/窗口不动，虚拟屏通过副屏任务栏操作），可在设置页开启「把物理桌面图标移到虚拟屏显示」；服务端启动 / 进入虚拟屏前会把虚拟屏的分辨率与缩放倍率自动对齐物理屏 |
 | 音频 | Electron loopback 采集系统声音，Opus 转发，主机本地可静音 |
 | 文件传输 | 玩家可浏览主机盘符、下载文件、上传文件到主机的上传目录（默认用户目录 `Downloads/CloudPlayUploads`，可在 `config.json` 用 `uploadDir` 修改） |
 | 输入 | 鼠标、键盘、手机虚拟键盘、文本粘贴、浏览器 Gamepad 手柄；手机常规模式按住拖动=按住左键拖拽（长按约 0.5 秒进入拖拽锁定，手指可抬起重新落点继续拖窗口/选区，轻点屏幕松开）；游戏模式下滑动屏幕=移动视角，互不冲突 |
@@ -111,7 +111,6 @@
 │  ├─ server.js              入口：HTTP / WebSocket / WebTransport / API
 │  ├─ lib/                   采集、窗口、显示器、输入、音频、UAC、虚拟 HID 等
 │  ├─ audiocap/              Electron 系统声音采集（loopbackWithMute）
-│  ├─ iconmirror/            Electron 虚拟屏桌面图标镜像
 │  ├─ config.json            运行配置
 │  ├─ data/                  运行时数据（games.json、日志、上传目录）
 │  ├─ bin/ffmpeg.exe         需要自行准备（未提交到仓库）
@@ -167,13 +166,13 @@ cd remotedesktop
 # 服务端依赖
 npm install
 
-# Electron 依赖：audiocap / iconmirror 也会复用这里的 electron.exe
+# Electron 依赖：audiocap 会复用这里的 electron.exe
 cd client
 npm install
 cd ..
 ```
 
-> `host/audiocap` 和 `host/iconmirror` 没有独立依赖，它们直接使用 `client/node_modules/electron/dist/electron.exe`。所以 **`client` 的 `npm install` 不能省**，否则没有声音、虚拟屏图标镜像也不会启动。
+> `host/audiocap` 没有独立依赖，它直接使用 `client/node_modules/electron/dist/electron.exe`。所以 **`client` 的 `npm install` 不能省**，否则没有声音。
 
 ### 2. 准备 FFmpeg
 
@@ -364,7 +363,7 @@ D:\Games\MyGame\MyGame.exe
 | 游戏 · 物理桌面 | 游戏窗口客户区（屏幕坐标） |
 | 游戏 · 虚拟桌面 | 虚拟屏上的游戏窗口客户区 |
 | 远程控制 · 物理桌面 | 物理桌面整屏 |
-| 远程控制 · 虚拟桌面 | 虚拟桌面整屏 |
+| 远程控制 · 虚拟桌面 | 虚拟桌面整屏（默认保持物理屏为主屏、不移动物理桌面图标；设置页开启「图标移到虚拟屏」时虚拟屏临时切为主屏以显示原生桌面图标） |
 
 > `stream.width/height` 是**编码输出**尺寸，不是采集尺寸。采集按窗口/屏幕原始大小抓取，再由 FFmpeg 缩放到输出尺寸。
 
@@ -402,6 +401,9 @@ D:\Games\MyGame\MyGame.exe
     "coalesce": true,
     "datagram": true,
     "rectCacheMs": 1000
+  },
+  "desktop": {
+    "iconsToVirtual": false
   },
   "audio": {
     "enabled": true,
@@ -447,6 +449,7 @@ D:\Games\MyGame\MyGame.exe
 | `input.coalesce` | 鼠标移动按渲染帧合并，只发最新位置 |
 | `input.datagram` | WebTransport 下鼠标移动走不可靠数据报 |
 | `input.rectCacheMs` | 显示器矩形缓存时间（毫秒） |
+| `desktop.iconsToVirtual` | 远程控制「虚拟桌面」期间是否把物理桌面图标移到虚拟屏显示（玩家端「设置 → 虚拟桌面」可切换，接口 `GET/POST /api/desktop`）。`false`（默认）= 物理屏保持主屏，物理桌面图标/窗口不动，虚拟屏只显示壁纸和副屏任务栏；`true` = 远程控制期间把虚拟屏临时切为主屏，由 Windows 原生在虚拟屏绘制桌面图标与任务栏，退出/断开后自动恢复物理屏为主屏 |
 | `audio.enabled` | 是否转发主机声音 |
 | `audio.bitrate` | Opus 码率（bps） |
 | `audio.muteLocal` | `true` = 采集时静音主机输出（loopbackWithMute） |

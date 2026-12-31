@@ -1,6 +1,6 @@
 'use strict';
 /**
- * 萤火云游戏 · 通用工具：路径 / 配置 / 白名单 / 日志 / 进程辅助
+ * 远程游戏 · 通用工具：路径 / 配置 / 白名单 / 日志 / 进程辅助
  */
 const fs = require('fs');
 const path = require('path');
@@ -54,16 +54,28 @@ const DEFAULT_CONFIG = {
     datagram: true,
     rectCacheMs: 1000,
   },
-  // 主机声音转发（采集主机系统声音 → Opus → 手机播放；主机本地不播放）
-  //   enabled  总开关，false=完全关闭（回滚用）
-  //   bitrate  Opus 码率（bps），默认 64000
-  //   muteLocal true=采集时静音主机默认输出（loopbackWithMute）；false=主机照常出声（仅调试）
-  //   gameOnly 游戏模式下把非游戏进程的音频会话静音，只转发游戏声音；false=游戏模式也转发整机声音
+  // 远程控制·虚拟桌面（玩家端「设置」页可切换）：
+  //   iconsToVirtual  true  = 远程控制虚拟桌面期间把虚拟屏切成主屏，物理桌面的图标/快捷方式随主屏显示到虚拟屏
+  //                           （物理屏暂时不再显示桌面图标，退出/断开后自动把主屏还给物理屏）
+  //                   false = 物理屏保持主屏，物理桌面图标/窗口完全不动；虚拟屏作为副屏只显示壁纸和任务栏
+  desktop: {
+    iconsToVirtual: false,
+  },
+  // 主机声音转发（采集主机声音 → Opus → 手机播放）
+  //   enabled        总开关，false=完全关闭（回滚用）
+  //   mode           'vbcable'=虚拟声卡模式（推荐，需安装 VB-Audio Virtual Cable）：
+  //                    远程游戏模式下只把游戏进程的声音路由到虚拟声卡并采集，主机扬声器不静音，
+  //                    其它软件照常出声；未检测到虚拟声卡时自动回退为不静音的整机 loopback
+  //                  'loopback'=强制整机 loopback（不静音主机，仅调试用）
+  //   bitrate        Opus 码率（bps），默认 64000
+  //   forwardGame    是否转发游戏声音（只对远程游戏生效）
+  //   forwardDesktop 是否转发远程控制声音（只对远程控制/桌面模式生效）
   audio: {
     enabled: true,
+    mode: 'vbcable',
     bitrate: 64000,
-    muteLocal: true,
-    gameOnly: true,
+    forwardGame: true,
+    forwardDesktop: true,
     wsPort: 0,
   },
   // 命令指示符：玩家端独立的终端页面（只走 WebSocket 文本，不抓取主机画面）
@@ -142,6 +154,11 @@ function loadConfig() {
     if (raw.input && typeof raw.input === 'object') {
       for (const k of Object.keys(merged.input)) {
         if (k in raw.input) merged.input[k] = raw.input[k];
+      }
+    }
+    if (raw.desktop && typeof raw.desktop === 'object') {
+      for (const k of Object.keys(merged.desktop)) {
+        if (k in raw.desktop) merged.desktop[k] = raw.desktop[k];
       }
     }
     if (raw.audio && typeof raw.audio === 'object') {

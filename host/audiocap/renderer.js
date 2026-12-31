@@ -14,6 +14,7 @@ const params = new URLSearchParams(location.search);
 const WS_URL = params.get('ws') || '';
 const LOG_PATH = params.get('log') || '';
 const MODE = params.get('mode') || 'loopbackWithMute';
+const DEVICE = params.get('device') || '';
 const BITRATE = parseInt(params.get('bitrate'), 10) || 64000;
 const CHUNK_FRAMES = 960; // 20ms @ 48kHz
 const SAMPLE_RATE = 48000;
@@ -118,19 +119,48 @@ function connectWs() {
 }
 
 // ---------------- 采集 + 编码 ----------------
+async function acquireAudioStream() {
+  // 关闭 AGC / 降噪 / 回声消除：否则 loopback / 设备采集会被自动增益「抽吸」，
+  // 游戏音量忽大忽小且电平被压低（实测：默认约束下纯音电平几秒内从 0.06 掉到 0.027）
+  const audioConstraints = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+  if (MODE === 'device' || DEVICE) {
+    // 虚拟声卡模式：按友好名找到 CABLE Output 等采集设备，直接 getUserMedia 采集
+    let inputs = [];
+    for (let attempt = 0; attempt < 20; attempt++) {
+      let devices = [];
+      try { devices = await navigator.mediaDevices.enumerateDevices(); } catch (_) { devices = []; }
+      inputs = devices.filter((d) => d.kind === 'audioinput');
+      const want = String(DEVICE || '').trim();
+      let dev = inputs.find((d) => d.label === want)
+        || inputs.find((d) => d.label && want && (d.label.includes(want) || want.includes(d.label)))
+        || inputs.find((d) => /cable\s*output/i.test(d.label || ''));
+      if (dev && dev.deviceId) {
+        log('using capture device: ' + dev.label + ' id=' + String(dev.deviceId).slice(0, 16) + '...');
+        return await navigator.mediaDevices.getUserMedia({
+          audio: { deviceId: { exact: dev.deviceId }, ...audioConstraints },
+          video: false,
+        });
+      }
+      if (attempt === 0) {
+        log('capture device not found yet: "' + want + '", inputs=[' + inputs.map((d) => d.label || '(no label)').join(' | ') + ']');
+      }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    throw new Error('audio capture device not found: ' + DEVICE);
+  }
+  log('requesting display media (audio only, mode=' + MODE + ')');
+  return await navigator.mediaDevices.getDisplayMedia({
+    audio: audioConstraints,
+    video: false,
+  });
+}
+
 async function startCapture() {
   if (started) return;
   started = true;
-  // 1) 系统声音 loopback（loopbackWithMute：同时把主机默认输出端点静音，本机听不到）
-  log('requesting display media (audio only, mode=' + MODE + ')');
-  // 关闭 AGC / 降噪 / 回声消除：否则 loopback 采集会被自动增益「抽吸」，游戏音量忽大忽小且电平被压低
-  // （实测：默认约束下纯音电平几秒内从 0.06 掉到 0.027；显式关闭后稳定为原始电平，且保持双声道 48k）
-  mediaStream = await navigator.mediaDevices.getDisplayMedia({
-    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-    video: false,
-  });
+  mediaStream = await acquireAudioStream();
   const track = mediaStream.getAudioTracks()[0];
-  if (!track) throw new Error('no audio track from loopback capture');
+  if (!track) throw new Error('no audio track from capture');
   log('audio track ready: ' + track.label + ' settings=' + JSON.stringify(track.getSettings()));
   track.onended = () => {
     log('audio track ended (system capture stopped)');
@@ -254,6 +284,7 @@ setInterval(() => {
     wsReconnects: stats.wsReconnects,
     state: audioCtx ? audioCtx.state : 'none',
     mode: MODE,
+    device: DEVICE,
   };
   stats.bytes = 0;
   stats.silentChunks = 0;

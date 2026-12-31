@@ -1,7 +1,7 @@
 {
   "name": "yinghuo-cloudplay-client",
   "version": "1.0.0",
-  "description": "萤火云游戏 · 玩家端（Windows 桌面软件）",
+  "description": "远程游戏 · 玩家端（Windows 桌面软件）",
   "main": "main.js",
   "author": "Yinghuo",
   "license": "MIT",
@@ -15,8 +15,8 @@
   },
   "build": {
     "appId": "com.yinghuo.cloudplay.client",
-    "productName": "萤火云游戏",
-    "artifactName": "萤火云游戏-玩家端-${version}.${ext}",
+    "productName": "远程游戏",
+    "artifactName": "远程游戏-玩家端-${version}.${ext}",
     "directories": {
       "output": "dist"
     },
@@ -36,7 +36,7 @@
       "icon": "icon.ico"
     },
     "portable": {
-      "artifactName": "萤火云游戏-玩家端-${version}.exe"
+      "artifactName": "远程游戏-玩家端-${version}.exe"
     }
   }
 }

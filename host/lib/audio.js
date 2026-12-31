@@ -1,17 +1,22 @@
 'use strict';
 /**
- * 萤火云游戏 · 主机声音采集管理（Audio Hub）
+ * 远程游戏 · 主机声音采集管理（Audio Hub）
  *
- * 链路：host/audiocap（Electron loopbackWithMute 采集系统声音并静音主机输出）
+ * 链路：host/audiocap（Electron 采集）
  *       → WebCodecs AudioEncoder(Opus 48k 立体声) → 本机 WebSocket(127.0.0.1 随机端口)
  *       → 本模块接收 config/Opus 包 → 回调 server.js 转发给玩家（WebTransport 独立音频流 / WebSocket 二进制帧）
  *
- * 生命周期：
- *   - 玩家连接时 startCapture() 启动采集（幂等，已在运行则复用）；
- *   - 玩家断开时 stopCapture() 优雅关闭采集进程，并恢复主机默认输出端点的静音状态；
- *   - 采集进程异常退出时自动重启（watchdog）；服务端退出时 forceStopSync() 同步清理，避免主机残留静音。
+ * 采集来源由 server.js 按「玩家连接模式 + 两个转发开关」决定，然后调用 syncCapture(source)：
+ *   - source='game'    远程游戏模式且开启「转发游戏声音」：
+ *                        虚拟声卡可用时从 CABLE Output 采集（游戏进程的声音由 audioroute.js 单独路由到
+ *                        CABLE Input，主机扬声器不静音，其它软件正常出声）；
+ *                        虚拟声卡不可用时回退为普通 loopback（不静音主机）。
+ *   - source='desktop' 远程控制/桌面模式且开启「转发远程控制声音」：
+ *                        普通 loopback 采集系统默认输出（不静音主机，主机照常出声）。
+ *   - source=null      不转发：停止采集进程。
  *
- * 回滚：host/config.json 里把 audio.enabled 设为 false（或删除 audio 段）即完全关闭本功能，不影响视频/输入。
+ * 采集进程异常退出时自动重启（watchdog）；服务端退出时 forceStopSync() 同步清理。
+ * 回滚：host/config.json 里把 audio.enabled 设为 false（或删除 audio 段）即完全关闭本功能。
  */
 const fs = require('fs');
 const path = require('path');
@@ -19,22 +24,24 @@ const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 const { WebSocketServer } = require('ws');
 const util = require('./util');
-const audioEp = require('./audioendpoint');
 
 const log = util.log;
 const ROOT = path.join(__dirname, '..', '..');
 const APP_DIR = path.join(ROOT, 'host', 'audiocap');
 const ELECTRON_EXE = path.join(ROOT, 'client', 'node_modules', 'electron', 'dist', 'electron.exe');
 const CAP_LOG = path.join(util.DATA_DIR, 'audiocap.log');
-const MUTE_STATE_PATH = path.join(util.DATA_DIR, 'audio_mute_state.json');
 
 const DEFAULT_AUDIO = {
   enabled: true,
-  bitrate: 64000,      // Opus 码率（bps）
-  muteLocal: true,     // true=loopbackWithMute（主机不出声）；false=loopback（主机照常出声，仅调试用）
-  gameOnly: true,      // 游戏模式下静音非游戏进程的音频会话，只转发游戏声音
-  wsPort: 0,           // 本机采集 WS 端口（0=随机空闲端口，仅监听 127.0.0.1）
+  mode: 'vbcable',       // 'vbcable'=游戏声音走虚拟声卡（推荐）；'loopback'=强制回退整机 loopback（不静音主机）
+  bitrate: 64000,        // Opus 码率（bps）
+  forwardGame: true,     // 是否转发游戏声音（只对远程游戏生效）
+  forwardDesktop: true,  // 是否转发远程控制声音（只对远程控制/桌面模式生效）
+  wsPort: 0,             // 本机采集 WS 端口（0=随机空闲端口，仅监听 127.0.0.1）
 };
+
+let routeApi = null;
+try { routeApi = require('./audioapproute'); } catch (_) { routeApi = null; }
 
 const hub = {
   cfg: { ...DEFAULT_AUDIO },
@@ -47,22 +54,84 @@ const hub = {
   child: null,
   childPid: 0,
   wantRunning: false,
+  wantSource: null, // null | 'game' | 'desktop'
   stopTimer: null,
   restartTimer: null,
   startCount: 0,
   lastStartAt: 0,
   lastExitAt: 0,
   lastMissingLog: 0,
+  lastFallbackLogAt: 0,
+  lastError: '',
   config: null, // { codec, sampleRate, channels, description: Buffer, bitrate }
   stats: {},
   statsAt: 0,
   packets: 0,
   bytes: 0,
   lastPacketAt: 0,
-  lastError: '',
   onConfig: null,
   onPacket: null,
+  cable: null,      // routeApi.findVirtualCable() 缓存结果
+  plan: null,       // { kind:'vbcable'|'loopback', key, cable, args }（当前期望来源对应的采集计划）
+  planKey: '',      // 当前采集进程实际使用的 plan.key
+  loggedPlanKind: '', // 上次打印过 mode 日志的 plan.kind
 };
+
+function logFallbackThrottled(msg) {
+  const now = Date.now();
+  if (now - hub.lastFallbackLogAt < 60000) return;
+  hub.lastFallbackLogAt = now;
+  log.warn(msg);
+}
+
+function refreshCable() {
+  if (hub.cfg.mode !== 'vbcable' || !routeApi) {
+    hub.cable = null;
+    return null;
+  }
+  try {
+    hub.cable = routeApi.findVirtualCable(false);
+  } catch (_) {
+    hub.cable = null;
+  }
+  return hub.cable;
+}
+
+function isVirtualCable() {
+  const c = hub.cable;
+  return !!(hub.cfg.mode === 'vbcable' && c && c.renderId && c.captureName);
+}
+
+function getCable() {
+  return isVirtualCable() ? hub.cable : null;
+}
+
+function resolvePlan(source) {
+  if (source === 'game' && hub.cfg.mode === 'vbcable') {
+    const c = refreshCable();
+    if (c && c.renderId && c.captureName) {
+      return {
+        kind: 'vbcable',
+        key: 'vbcable:' + c.captureName,
+        cable: c,
+        args: ['--mode=device', '--device=' + c.captureName],
+      };
+    }
+    logFallbackThrottled('audio: 未找到 VB-Audio Virtual Cable 虚拟声卡端点（CABLE Input / CABLE Output），游戏声音回退到 loopback 采集（主机仍正常出声，但主机也会听到游戏声音）');
+  }
+  return { kind: 'loopback', key: 'loopback', cable: null, args: ['--mode=loopback'] };
+}
+
+/**
+ * 重新检测虚拟声卡，并按当前期望来源（无来源时按游戏模式预览）刷新采集计划；
+ * 只更新记忆中的计划，不改变正在运行的采集进程（启动/切换由 syncCapture 处理）。
+ */
+function refreshPlan() {
+  refreshCable();
+  const plan = resolvePlan(hub.wantSource || 'game');
+  hub.plan = plan;
+  return plan;
+}
 
 function configure(cfg) {
   const src = cfg && typeof cfg === 'object' ? cfg : {};
@@ -71,12 +140,14 @@ function configure(cfg) {
     if (k in src) next[k] = src[k];
   }
   next.enabled = next.enabled !== false;
-  next.muteLocal = next.muteLocal !== false;
-  next.gameOnly = next.gameOnly !== false;
+  next.mode = src.mode === 'loopback' ? 'loopback' : 'vbcable';
+  next.forwardGame = next.forwardGame !== false;
+  next.forwardDesktop = next.forwardDesktop !== false;
   next.bitrate = Math.max(16000, Math.min(192000, parseInt(next.bitrate, 10) || DEFAULT_AUDIO.bitrate));
   next.wsPort = Math.max(0, parseInt(next.wsPort, 10) || 0);
   hub.cfg = next;
   hub.enabled = next.enabled;
+  refreshPlan();
 }
 
 function isEnabled() {
@@ -87,22 +158,7 @@ function alive() {
   return !!(hub.child && hub.child.exitCode === null && !hub.child.killed);
 }
 
-/** 清理上次异常退出（崩溃/强杀）可能残留的静音状态 */
-function cleanupStaleMute() {
-  try {
-    if (!fs.existsSync(MUTE_STATE_PATH)) return;
-    const st = JSON.parse(fs.readFileSync(MUTE_STATE_PATH, 'utf8'));
-    if (st && st.prevMuted === false) {
-      const ok = audioEp.setEndpointMute(false);
-      log.info(`audio: 清理上次残留的主机静音状态 unmute=${ok ? 'ok' : 'failed'}`);
-    }
-    try { fs.unlinkSync(MUTE_STATE_PATH); } catch (_) { /* ignore */ }
-  } catch (_) {
-    try { fs.unlinkSync(MUTE_STATE_PATH); } catch (_) { /* ignore */ }
-  }
-}
-
-/** 结束上次服务端异常退出时残留的 audiocap Electron 进程（避免两个采集进程同时占用 loopback） */
+/** 结束上次服务端异常退出时残留的 audiocap Electron 进程（避免两个采集进程同时占用设备） */
 function killStaleCaptureProcesses() {
   if (process.platform !== 'win32') return;
   try {
@@ -115,25 +171,6 @@ function killStaleCaptureProcesses() {
       try { spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 4000 }); } catch (_) { /* ignore */ }
     }
     if (pids.length) log.info(`audio: 结束残留采集进程 pids=${pids.join(',')}`);
-  } catch (_) { /* ignore */ }
-}
-
-function restoreMuteFromState() {
-  try {
-    if (!fs.existsSync(MUTE_STATE_PATH)) return;
-    const st = JSON.parse(fs.readFileSync(MUTE_STATE_PATH, 'utf8'));
-    if (st && st.prevMuted === false) {
-      audioEp.setEndpointMute(false);
-    }
-    try { fs.unlinkSync(MUTE_STATE_PATH); } catch (_) { /* ignore */ }
-  } catch (_) {
-    try { fs.unlinkSync(MUTE_STATE_PATH); } catch (_) { /* ignore */ }
-  }
-}
-
-function writeMuteState(prevMuted) {
-  try {
-    fs.writeFileSync(MUTE_STATE_PATH, JSON.stringify({ prevMuted, at: Date.now(), serverPid: process.pid }), 'utf8');
   } catch (_) { /* ignore */ }
 }
 
@@ -197,7 +234,7 @@ function onPeerConnection(ws, req) {
             description: desc,
             bitrate: parseInt(msg.bitrate, 10) || hub.cfg.bitrate,
           };
-          log.info(`audio: encoder config codec=${hub.config.codec} ${hub.config.sampleRate}Hz ${hub.config.channels}ch desc=${desc.length}B bitrate=${hub.config.bitrate}`);
+          log.info(`audio: encoder config codec=${hub.config.codec} ${hub.config.sampleRate}Hz ${hub.config.channels}ch desc=${desc.length}B`);
           if (typeof hub.onConfig === 'function') {
             try { hub.onConfig(hub.config); } catch (err) { log.warn('audio onConfig error:', err && err.message); }
           }
@@ -239,8 +276,19 @@ function closePeer() {
   try { p.close(); } catch (_) { /* ignore */ }
 }
 
-function spawnCapture(port) {
+function scheduleRestart(quick) {
   if (!hub.wantRunning) return;
+  clearTimeout(hub.restartTimer);
+  hub.restartTimer = setTimeout(() => {
+    hub.restartTimer = null;
+    if (!hub.wantRunning) return;
+    syncCapture(hub.wantSource, 'watchdog restart');
+  }, quick ? 3000 : 800);
+  if (hub.restartTimer.unref) hub.restartTimer.unref();
+}
+
+function spawnCapture(port) {
+  if (!hub.wantRunning || !hub.wantSource) return;
   if (alive()) return;
   if (!fs.existsSync(ELECTRON_EXE) || !fs.existsSync(APP_DIR)) {
     const now = Date.now();
@@ -251,12 +299,10 @@ function spawnCapture(port) {
     }
     return;
   }
-  // 记录采集前主机默认输出端点的静音状态：采集进程（loopbackWithMute）会把端点静音，
-  // 若它被强杀/崩溃导致静音残留，由服务端按这里记录的状态恢复。
-  const prevMuted = audioEp.getEndpointMute();
-  writeMuteState(prevMuted);
+  const source = hub.wantSource;
+  const plan = resolvePlan(source);
+  hub.plan = plan;
   const wsUrl = `ws://127.0.0.1:${port}/audio?token=${hub.token}`;
-  const mode = hub.cfg.muteLocal ? 'loopbackWithMute' : 'loopback';
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.NODE_OPTIONS;
@@ -265,28 +311,25 @@ function spawnCapture(port) {
       APP_DIR,
       '--ws=' + wsUrl,
       '--log=' + CAP_LOG,
-      '--mode=' + mode,
+      ...plan.args,
       '--bitrate=' + hub.cfg.bitrate,
     ], { cwd: APP_DIR, env, detached: false, windowsHide: true, stdio: 'ignore' });
     hub.child = child;
     hub.childPid = child.pid || 0;
+    hub.planKey = plan.key;
     hub.startCount += 1;
     hub.lastStartAt = Date.now();
     hub.lastError = '';
-    log.info(`audio: capture started pid=${hub.childPid} mode=${mode} bitrate=${hub.cfg.bitrate} (start #${hub.startCount})`);
+    const planDesc = plan.kind === 'vbcable' ? `vbcable device="${plan.cable.captureName}"` : 'loopback';
+    log.info(`audio: capture started pid=${hub.childPid} source=${source} mode=${planDesc} bitrate=${hub.cfg.bitrate} (start #${hub.startCount})`);
     child.once('exit', (code, signal) => {
       const pid = hub.childPid;
-      if (hub.child === child) { hub.child = null; hub.childPid = 0; }
+      if (hub.child === child) { hub.child = null; hub.childPid = 0; hub.planKey = ''; }
       hub.lastExitAt = Date.now();
       log.info(`audio: capture exited pid=${pid} code=${code} signal=${signal || ''} want=${hub.wantRunning}`);
-      // 无论正常退出还是崩溃：如果主机之前不是静音状态，确保端点恢复未静音（防残留）
-      restoreMuteFromState();
       if (hub.wantRunning) {
-        clearTimeout(hub.restartTimer);
         // 启动后很快退出 → 退避 3s，避免反复拉起
-        const quick = Date.now() - hub.lastStartAt < 5000;
-        hub.restartTimer = setTimeout(() => { if (hub.wantRunning) startCapture(); }, quick ? 3000 : 800);
-        if (hub.restartTimer.unref) hub.restartTimer.unref();
+        scheduleRestart(Date.now() - hub.lastStartAt < 5000);
       }
     });
     child.once('error', (err) => {
@@ -299,25 +342,51 @@ function spawnCapture(port) {
   }
 }
 
-/** 启动声音采集（幂等）。玩家连接时调用。 */
-function startCapture() {
-  if (!isEnabled()) return;
-  hub.wantRunning = true;
+/**
+ * 根据期望来源同步采集进程（幂等）：server.js 每次连接/断开/切换模式/保存设置/定时巡检时调用。
+ * @param {'game'|'desktop'|null} source
+ */
+function syncCapture(source, why) {
+  if (!isEnabled()) source = null;
+  if (source !== 'game' && source !== 'desktop') source = null;
+  const prev = hub.wantSource;
+  hub.wantSource = source;
+  hub.wantRunning = !!source;
   clearTimeout(hub.stopTimer);
   hub.stopTimer = null;
-  clearTimeout(hub.restartTimer);
-  hub.restartTimer = null;
-  if (alive()) return;
-  if (hub.child) {
-    // 上一次退出尚未完成，exit 回调会自动重启
+
+  if (!source) {
+    if (prev && why) log.info(`audio: 停止转发 (${why})`);
+    stopCapture();
     return;
   }
+
+  clearTimeout(hub.restartTimer);
+  hub.restartTimer = null;
+
+  const plan = resolvePlan(source);
+  if (plan.kind !== hub.loggedPlanKind) {
+    const prevKind = hub.loggedPlanKind;
+    log.info(`audio: capture plan mode=${plan.kind}${plan.kind === 'vbcable' ? ' device="' + plan.cable.captureName + '"' : ''}${prevKind ? ' (was ' + prevKind + ')' : ''}`);
+    hub.loggedPlanKind = plan.kind;
+  }
+  hub.plan = plan;
+
+  if (alive()) {
+    if (hub.planKey === plan.key) return;
+    log.info(`audio: 采集来源变化 ${hub.planKey || '?'} -> ${plan.key} (${why || ''})`);
+    killChild('plan changed');
+    return; // exit 回调会按新 plan 重启
+  }
+  if (hub.child) return; // 上一次采集尚未完全退出，exit 回调会重启
+
   ensureServer().then((port) => {
-    if (!hub.wantRunning) return;
+    if (!hub.wantRunning || hub.wantSource !== source) return;
     spawnCapture(port);
   }).catch((err) => {
     hub.lastError = 'ws server: ' + (err && err.message);
     log.warn('audio: ensure ws server failed:', err && err.message);
+    scheduleRestart(true);
   });
 }
 
@@ -334,14 +403,16 @@ function killChild(reason) {
   } catch (_) { /* ignore */ }
 }
 
-/** 停止声音采集（玩家断开时调用）：先优雅退出，超时强杀，并恢复主机静音状态 */
+/** 停止声音采集：先优雅退出（本机 WS 发 quit），超时强杀 */
 function stopCapture() {
   hub.wantRunning = false;
+  hub.wantSource = null;
   clearTimeout(hub.restartTimer);
   hub.restartTimer = null;
   clearTimeout(hub.stopTimer);
+  hub.stopTimer = null;
   if (!alive() && !hub.peer) {
-    restoreMuteFromState();
+    hub.planKey = '';
     return;
   }
   try {
@@ -351,25 +422,26 @@ function stopCapture() {
     hub.stopTimer = null;
     if (hub.wantRunning) return;
     if (alive()) killChild('stop grace timeout');
-    restoreMuteFromState();
     closePeer();
+    hub.planKey = '';
   }, 500);
   if (hub.stopTimer.unref) hub.stopTimer.unref();
 }
 
-/** 进程退出时同步清理：杀采集进程、恢复主机静音、关闭 WS 服务端 */
+/** 进程退出时同步清理：杀采集进程、关闭 WS 服务端 */
 function forceStopSync() {
   hub.wantRunning = false;
+  hub.wantSource = null;
   clearTimeout(hub.stopTimer);
   clearTimeout(hub.restartTimer);
   hub.stopTimer = null;
   hub.restartTimer = null;
   if (alive()) killChild('server shutdown');
-  restoreMuteFromState();
   closePeer();
   try { if (hub.wss) hub.wss.close(); } catch (_) { /* ignore */ }
   hub.wss = null;
   hub.wssReady = null;
+  hub.planKey = '';
 }
 
 function publicConfig() {
@@ -386,9 +458,20 @@ function publicConfig() {
 function status() {
   const s = hub.stats || {};
   const kbps = s.bytes ? Math.round((s.bytes * 8) / 2 / 1000) : 0; // 采集端每 2 秒上报一次区间字节数
+  const cable = getCable();
   return {
     enabled: isEnabled(),
-    config: { muteLocal: hub.cfg.muteLocal, gameOnly: hub.cfg.gameOnly, bitrate: hub.cfg.bitrate },
+    mode: hub.cfg.mode,
+    effectiveMode: hub.planKey ? hub.planKey.split(':')[0] : (hub.plan ? hub.plan.kind : ''),
+    forwardGame: hub.cfg.forwardGame !== false,
+    forwardDesktop: hub.cfg.forwardDesktop !== false,
+    bitrate: hub.cfg.bitrate,
+    cable: cable ? {
+      renderId: cable.renderId,
+      renderName: cable.renderName,
+      captureName: cable.captureName,
+    } : null,
+    wantSource: hub.wantSource || '',
     running: alive(),
     pid: hub.childPid || 0,
     captureConnected: !!(hub.peer && hub.peer.readyState === 1),
@@ -402,11 +485,6 @@ function status() {
     kbps,
     stats: s,
     statsAt: hub.statsAt || null,
-    endpoint: {
-      comAvailable: audioEp.available,
-      comError: audioEp.initError || '',
-      mute: audioEp.getEndpointMute(),
-    },
     lastError: hub.lastError || '',
     logPath: CAP_LOG,
   };
@@ -420,11 +498,15 @@ function setHandlers(handlers) {
 }
 
 module.exports = {
+  DEFAULT_AUDIO,
   configure,
   isEnabled,
-  cleanupStaleMute,
+  isVirtualCable,
+  getCable,
+  refreshPlan,
   killStaleCaptureProcesses,
-  startCapture,
+  syncCapture,
+  startCapture: () => syncCapture('game', 'startCapture'),
   stopCapture,
   forceStopSync,
   publicConfig,

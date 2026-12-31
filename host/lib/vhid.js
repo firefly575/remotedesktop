@@ -1,6 +1,6 @@
 'use strict';
 /**
- * 萤火云游戏 · 虚拟 HID 输入设备（鼠标 / 键盘）
+ * 远程游戏 · 虚拟 HID 输入设备（鼠标 / 键盘）
  *
  * 通过已安装的 OpenUUYC 兼容 UMDF2 虚拟 HID 驱动（ROOT\OPENUUYC_INPUT，VHF）
  * 把控制端输入以独立 HID 设备的身份注入系统：

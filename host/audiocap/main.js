@@ -6,7 +6,7 @@
  *   1) Chromium 在 Windows 上自带 WASAPI loopback 采集，且 Electron 的 setDisplayMediaRequestHandler
  *      支持 audio:'loopbackWithMute'：采集「系统正在播放的声音」的同时把主机默认输出端点静音
  *      （本机听不到，但采集到的仍是静音前的混音），不需要额外驱动/虚拟声卡；
- *   2) 项目里已有 Electron 可执行文件（client/node_modules/electron），iconmirror 也是同样方式启动的。
+ *   2) 项目里已有 Electron 可执行文件（client/node_modules/electron），直接复用，无需额外下载。
  *
  * 本进程只负责「采集 + 编码 + 通过本机 WebSocket 把 Opus 包交给 host/server.js」，
  * 声音是否只保留游戏、是否转发给玩家、什么时候停，全由 server.js 决定。
@@ -14,7 +14,9 @@
  * 启动参数：
  *   --ws=ws://127.0.0.1:PORT/audio?token=...   本机服务端音频接收地址（必需）
  *   --log=path                                 日志文件
- *   --mode=loopbackWithMute|loopback           采集模式（默认 loopbackWithMute=本机静音）
+ *   --mode=loopbackWithMute|loopback|device   采集模式（默认 loopbackWithMute=本机静音；
+ *                                             device=直接从指定采集设备采集，如虚拟声卡 CABLE Output）
+ *   --device=名称                              device 模式下要采集的音频输入设备友好名
  *   --bitrate=64000                            Opus 码率
  */
 const { app, BrowserWindow, desktopCapturer, session } = require('electron');
@@ -31,7 +33,9 @@ function argValue(name) {
 
 const wsUrl = argValue('ws');
 const logPath = argValue('log');
-const mode = argValue('mode') === 'loopback' ? 'loopback' : 'loopbackWithMute';
+const modeArg = argValue('mode');
+const mode = modeArg === 'loopback' ? 'loopback' : (modeArg === 'device' ? 'device' : 'loopbackWithMute');
+const device = argValue('device');
 const bitrate = parseInt(argValue('bitrate'), 10) || 64000;
 
 function log(msg) {
@@ -50,11 +54,20 @@ let win = null;
 app.whenReady().then(async () => {
   app.setName('FIREFLY Audio Capture');
   if (process.platform === 'win32') app.setAppUserModelId('com.firefly.audiocap');
-  log(`starting mode=${mode} bitrate=${bitrate} ws=${wsUrl ? 'yes' : 'NO'} pid=${process.pid}`);
+  log(`starting mode=${mode}${mode === 'device' ? ' device="' + device + '"' : ''} bitrate=${bitrate} ws=${wsUrl ? 'yes' : 'NO'} pid=${process.pid}`);
   if (!wsUrl) {
     log('missing --ws argument, quitting');
     app.quit();
     return;
+  }
+  if (mode === 'device') {
+    // 直接采集指定输入设备（虚拟声卡 CABLE Output）：需要放行 media 权限（隐藏窗口无用户手势）
+    try {
+      session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => {
+        cb(permission === 'media');
+      });
+      session.defaultSession.setPermissionCheckHandler((wc, permission) => permission === 'media');
+    } catch (_) { /* ignore */ }
   }
   // 只捕获音频：Electron 的 handler 需要给出 video 源参数（用于屏幕选择），
   // 但渲染进程 getDisplayMedia({audio:true, video:false}) 不会真正开启屏幕视频采集
@@ -99,6 +112,7 @@ app.whenReady().then(async () => {
   const query = '?ws=' + encodeURIComponent(wsUrl)
     + '&log=' + encodeURIComponent(logPath || '')
     + '&mode=' + encodeURIComponent(mode)
+    + '&device=' + encodeURIComponent(device || '')
     + '&bitrate=' + bitrate;
   win.loadFile(path.join(__dirname, 'index.html'), { search: query }).catch((err) => {
     log('loadFile failed: ' + (err && err.message));

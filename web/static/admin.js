@@ -1,4 +1,4 @@
-/* 萤火云游戏 · 服务端控制台（网页）逻辑 —— 纯原生 JS */
+/* 远程游戏 · 服务端控制台（网页）逻辑 —— 纯原生 JS */
 (() => {
   'use strict';
 
@@ -115,7 +115,7 @@
     const rt = st.runtime || {};
     const cn = st.connection || {};
     const au = st.audio || {};
-    const as = st.audioSessions || {};
+    const ar = st.audioRoute || {};
 
     // 编码器
     els.pillEncoder.className = 'pill' + (enc.running ? ' ok' : '');
@@ -128,13 +128,22 @@
     els.stUptime.textContent = fmtUptime(st.uptime);
     els.stGame.textContent = rt.running ? `${rt.name} · ${fmtUptime(rt.uptime)}` : '未运行';
     let audioText = '';
-    if (au.enabled === false) audioText = ' · 声音已关闭';
-    else if (au.captureConnected) audioText = ` · 声音 ${au.kbps || 0}kbps${cn.mode === 'game' && as.mutedSessions ? `（静音其它 ${as.mutedSessions} 路）` : ''}`;
-    else audioText = au.running ? ' · 声音启动中' : ' · 声音未运行';
+    if (au.enabled === false) {
+      audioText = ' · 声音已关闭';
+    } else if (au.captureConnected) {
+      const srcText = au.wantSource === 'game'
+        ? (au.effectiveMode === 'vbcable' ? '游戏声音' : '整机(回退)')
+        : (au.wantSource === 'desktop' ? '远程控制声音' : '');
+      audioText = ` · 声音 ${au.kbps || 0}kbps${srcText ? '（' + srcText + '）' : ''}`;
+      if (ar.routedOk) audioText += ` · 已路由游戏进程 ${ar.routedOk}`;
+    } else {
+      audioText = au.running ? ' · 声音启动中' : ' · 声音未运行';
+    }
     els.stPlayer.textContent = cn.connected
       ? `${cn.clientIp || '在线'} · ${cn.transport === 'wt' ? 'WebTransport/QUIC' : 'WebSocket'}${cn.bitrateNow ? ' · ' + cn.bitrateNow + 'kbps' : ''} · ${cn.frames || 0} 帧${audioText}`
       : (cn.last ? `无（上次 ${new Date(cn.last.at).toLocaleTimeString('zh-CN', { hour12: false })}）` : '无');
-    els.stPlayer.title = au.enabled === false ? '' : `主机声音：${au.captureConnected ? `已连接采集 ${au.packets || 0} 包 ${Math.round((au.bytes || 0) / 1024)}KB` : '采集未连接'}${au.endpoint && au.endpoint.mute != null ? ` · 主机输出${au.endpoint.mute ? '静音' : '未静音'}` : ''}`;
+    const audioModeText = au.effectiveMode === 'vbcable' ? '虚拟声卡路由' : (au.effectiveMode === 'loopback' ? '整机混音' : '');
+    els.stPlayer.title = au.enabled === false ? '' : `主机声音：${au.captureConnected ? `已连接采集 ${au.packets || 0} 包 ${Math.round((au.bytes || 0) / 1024)}KB` : '采集未连接'}${audioModeText ? ` · ${audioModeText}` : ''}${au.forwardGame === false ? ' · 已关闭游戏声音转发' : ''}${au.forwardDesktop === false ? ' · 已关闭远程控制声音转发' : ''}`;
     // 当前连接模式 + 真实采集源（游戏模式=窗口客户区；控制电脑模式=整屏）
     els.stMode.textContent = !cn.connected
       ? '未连接'

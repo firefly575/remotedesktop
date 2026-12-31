@@ -1,4 +1,4 @@
-/* 萤火云游戏 · 玩家轻端 (H5) —— 纯原生 JS，无外部依赖
+/* 远程游戏 · 玩家轻端 (H5) —— 纯原生 JS，无外部依赖
  * 传输：WebSocket（文本=控制/输入 JSON，二进制=H.264 访问单元帧）
  * 解码：WebCodecs VideoDecoder（Annex-B，超低延迟）→ Canvas 绘制
  */
@@ -43,6 +43,9 @@
     desktopAuthCancel: $('desktopAuthCancel'), desktopAuthSubmit: $('desktopAuthSubmit'),
     qualityOpts: $('qualityOpts'), fpsOpts: $('fpsOpts'), streamBr: $('streamBr'), streamBrLabel: $('streamBrLabel'), streamNote: $('streamNote'),
     streamApply: $('streamApply'), streamRefresh: $('streamRefresh'),
+    audioForwardGame: $('audioForwardGame'), audioForwardDesktop: $('audioForwardDesktop'),
+    audioModePill: $('audioModePill'), audioHint: $('audioHint'), audioRefresh: $('audioRefresh'),
+    desktopIconsToVirtual: $('desktopIconsToVirtual'), vdPill: $('vdPill'), desktopHint: $('desktopHint'), desktopRefresh: $('desktopRefresh'),
     homeConnModeOpts: $('homeConnModeOpts'), homeConnModeHint: $('homeConnModeHint'),
     btnTermPowerShell: $('btnTermPowerShell'), btnTermCmd: $('btnTermCmd'), termHomeHint: $('termHomeHint'),
     wolMac: $('wolMac'), wolBroadcast: $('wolBroadcast'), wolPort: $('wolPort'), wolStatePill: $('wolStatePill'),
@@ -66,17 +69,32 @@
     view: 'home',
     key: localStorage.getItem('cp_access_key') || '',
     authRequired: false,
-    // 连接线路：auto=内网优先自动切换；lan=强制内网直连；ts=始终 Tailscale
-    // 内网直连与 Tailscale 是不同源（origin），localStorage 不互通：切换时通过 ?conn= 参数带过去并落地
+    // 连接线路：auto=自动；lan=内网连接；ts=Tailscale 连接；pub=公网连接
+    // 不同线路可能属于不同源（origin），localStorage 不互通：切换时通过 ?conn= 等参数带过去并落地
     connMode: (() => {
-      let fromUrl = '';
-      try { fromUrl = new URLSearchParams(location.search).get('conn') || ''; } catch (err) { fromUrl = ''; }
-      if (fromUrl === 'auto' || fromUrl === 'lan' || fromUrl === 'ts') {
+      let qs = null;
+      try { qs = new URLSearchParams(location.search); } catch (err) { qs = null; }
+      const fromUrl = qs ? (qs.get('conn') || '') : '';
+      const valid = fromUrl === 'auto' || fromUrl === 'lan' || fromUrl === 'ts' || fromUrl === 'pub';
+      if (valid) {
         try { localStorage.setItem('cp_conn_mode', fromUrl); } catch (err) { /* ignore */ }
-        return fromUrl;
       }
+      try {
+        const tsAddr = qs && qs.get('tsaddr');
+        const pubAddr = qs && qs.get('pubaddr');
+        if (tsAddr) localStorage.setItem('cp_ts_addr', tsAddr);
+        if (pubAddr) localStorage.setItem('cp_public_addr', pubAddr);
+      } catch (err) { /* ignore */ }
+      try {
+        if (qs && (qs.has('conn') || qs.has('tsaddr') || qs.has('pubaddr'))) {
+          qs.delete('conn'); qs.delete('tsaddr'); qs.delete('pubaddr');
+          const q = qs.toString();
+          history.replaceState(null, '', location.pathname + (q ? '?' + q : '') + location.hash);
+        }
+      } catch (err) { /* ignore */ }
+      if (valid) return fromUrl;
       const v = localStorage.getItem('cp_conn_mode');
-      return v === 'lan' || v === 'ts' ? v : 'auto';
+      return (v === 'lan' || v === 'ts' || v === 'pub') ? v : 'auto';
     })(),
     lanUrls: [], lanSwitchTried: false,
     keyModalOpen: false,
@@ -95,6 +113,9 @@
     reconnectScheduled: false, reconnectAttempts: 0, reconnectTimer: null,
     watchdog: null, statsTimer: null, pingTimer: null,
     connState: 'idle', streamInfo: null, rtt: null, rttRaw: null, fps: 0, frameCount: 0, fpsWindowStart: 0,
+    // 主机当前采集的源矩形（屏幕像素）：视频按它的比例等比缩放+补黑边进 16:9 的流，
+    // 触控坐标要按画面内容（去掉黑边后）的区域换算，不然非 16:9 的窗口/桌面在边缘会点偏
+    captureRect: null,
     // 低延迟传输：wt=WebTransport(QUIC/UDP)，ws=WebSocket；vlat=视频帧端到端延迟(ms)
     wtInfo: null, wtFallbackUntil: 0, wtFailCount: 0, transportKind: '', connSeq: 0,
     clockOffsetUs: null, vlat: null,
@@ -128,6 +149,10 @@
     keysDown: new Set(), wakeLock: null, textModalOpen: false,
     fullscreenOn: false,
     streamApplying: false, streamDraft: null, streamDraftDirty: false, streamReloadAt: 0,
+    // 声音转发设置（主机 /api/audio）：forwardGame=转发游戏声音（仅远程游戏），forwardDesktop=转发远程控制声音（仅远程控制）
+    audioSettings: null, audioSaving: false, audioLoaded: false, audioSavedNote: '',
+    // 虚拟桌面设置（主机 /api/desktop）：iconsToVirtual=远程控制虚拟桌面期间是否把物理桌面图标移到虚拟屏
+    desktopSettings: null, desktopSaving: false, desktopLoaded: false,
     // 首页 ping 下发的能力开关与在线状态
     hostOnline: null,
     terminalInfo: { enabled: true, cmd: true, powershell: true },
@@ -221,10 +246,18 @@
     if (!m) return false;
     return Number(m[1]) === 100 && Number(m[2]) >= 64 && Number(m[2]) <= 127;
   }
+  function isIpv4Host(h) {
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h || '');
+    return !!m && m.slice(1).every((x) => Number(x) >= 0 && Number(x) <= 255);
+  }
+  function isLiteralHost() {
+    const h = location.hostname || '';
+    return isIpv4Host(h) || /^\[.*\]$/.test(h);
+  }
   function isDirectHost() {
     const h = location.hostname || '';
     if (/^\[.*\]$/.test(h)) return true;
-    if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) return !isTailscaleIp(h);
+    if (isIpv4Host(h)) return !isTailscaleIp(h);
     return false;
   }
   function directHttpsUrl() {
@@ -240,14 +273,28 @@
     return (a === 192 && b === 168) || a === 10 || (a === 172 && b >= 16 && b <= 31);
   }
   function directLabel() {
-    if (isLanHost()) return '内网直连';
-    return isDirectHost() ? 'IPv6 直连' : 'Tailscale';
+    if (isLanHost()) return '内网连接';
+    if (isDirectHost()) return '直连';
+    if (isTailscaleIp(location.hostname || '')) return 'Tailscale';
+    if (state.connMode === 'pub') return '公网连接';
+    return 'Tailscale';
+  }
+  function connFailHint(withServer) {
+    const tail = withServer ? '与服务端在线' : '';
+    if (isDirectHost()) return '无法连接到主机，请确认主机地址与服务端在线';
+    if (state.connMode === 'pub') return '无法连接到主机，请确认公网地址与服务端在线';
+    if (state.connMode === 'lan') return '无法连接到主机，请确认手机与主机在同一 Wi-Fi、服务端正在运行';
+    if (state.connMode === 'ts') return '无法连接到主机，请确认 Tailscale ' + (withServer ? '与服务端在线' : '在线');
+    return '无法连接到主机，请确认 Tailscale ' + (withServer ? '与服务端在线' : '在线');
   }
 
-  // ---------------- 内网（局域网）直连 ----------------
-  // 双端在同一 Wi-Fi 时，主机在 /api/ping 下发局域网 HTTPS 地址（自签证书 9443，手机 WebView 已允许私有地址自签）。
-  // 默认「自动」：走 Tailscale 时探测内网地址，通了就自动切换；探测失败进入冷却，避免反复试。
+  // ---------------- 连接线路：自动 / 内网连接 / Tailscale 连接 / 公网连接 ----------------
+  // 内网连接：点击「查找服务器」从主机 /api/ping 下发的局域网地址（以及当前内网源）整理候选并探测，供用户选择后连接。
+  // Tailscale / 公网连接：用户填写地址并「保存并连接」，同时写入本地与原生壳，下次启动仍使用该地址。
   const LAN_FAIL_COOLDOWN_MS = 5 * 60 * 1000;
+  const CONN_STORAGE_KEYS = { ts: 'cp_ts_addr', pub: 'cp_public_addr' };
+  const connUi = { lanFound: [], lanSelected: '', lanBusy: false, lanSearched: false, lanProbed: new Map() };
+
   function clearLanCooldown() {
     try { localStorage.removeItem('cp_lan_fail_until'); } catch (_) { /* ignore */ }
   }
@@ -264,12 +311,18 @@
     if (!url) return;
     try { localStorage.setItem('cp_ts_url', url); } catch (_) { /* ignore */ }
   }
-  // 跨源切换线路时把连接方式通过 ?conn= 带过去（localStorage 按域名隔离）
+  // 跨源切换线路时把连接方式与已保存的地址通过 query 带过去（localStorage 按域名隔离）
   function withConnParam(url, mode) {
     if (!url) return url;
     try {
       const u = new URL(url, location.href);
       u.searchParams.set('conn', mode || state.connMode || 'auto');
+      try {
+        const ts = localStorage.getItem(CONN_STORAGE_KEYS.ts);
+        const pub = localStorage.getItem(CONN_STORAGE_KEYS.pub);
+        if (ts) u.searchParams.set('tsaddr', ts);
+        if (pub) u.searchParams.set('pubaddr', pub);
+      } catch (_) { /* ignore */ }
       return u.toString();
     } catch (_) {
       return url;
@@ -289,7 +342,99 @@
     }
   }
   function connModeLabel(mode) {
-    return mode === 'lan' ? '内网' : mode === 'ts' ? 'Tailscale' : '自动';
+    if (mode === 'lan') return '内网连接';
+    if (mode === 'ts') return 'Tailscale 连接';
+    if (mode === 'pub') return '公网连接';
+    return '自动';
+  }
+  // 解析用户输入的地址：无协议时默认 https；IPv4 字面量（含 Tailscale IP）无端口时默认 9443，域名默认 443
+  function buildEndpointUrl(raw) {
+    let s = String(raw == null ? '' : raw).trim().replace(/\s+/g, '');
+    if (!s) return '';
+    if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
+    try {
+      const u = new URL(s);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+      if (!u.hostname) return '';
+      if (u.protocol === 'https:' && !u.port && isIpv4Host(u.hostname)) {
+        u.port = String(state.directHttpsPort || 9443);
+      }
+      u.pathname = '/';
+      u.search = '';
+      u.hash = '';
+      return u.toString();
+    } catch (_) {
+      return '';
+    }
+  }
+  function connDetailEl(box) {
+    if (!box) return null;
+    const scope = box.closest('.set-card') || box.parentElement;
+    return scope ? scope.querySelector('[data-conn-detail]') : null;
+  }
+  function setConnMsg(detail, kind, text) {
+    if (!detail) return;
+    const pane = detail.querySelector(`[data-pane="${kind}"]`);
+    const el = pane && pane.querySelector('[data-conn-msg]');
+    if (!el) return;
+    el.textContent = text || '';
+    el.hidden = !text;
+  }
+  function lanServerLabel(url) {
+    try {
+      const u = new URL(url);
+      return u.host;
+    } catch (_) {
+      return url;
+    }
+  }
+  function renderConnServers() {
+    for (const box of [els.connModeOpts, els.homeConnModeOpts]) {
+      const detail = connDetailEl(box);
+      if (!detail) continue;
+      const pane = detail.querySelector('[data-pane="lan"]');
+      if (!pane) continue;
+      const list = pane.querySelector('[data-conn-servers]');
+      const tip = pane.querySelector('[data-conn-tip]');
+      const connectBtn = pane.querySelector('[data-conn-connect]');
+      const found = connUi.lanFound || [];
+      if (tip) {
+        if (connUi.lanBusy) tip.textContent = '正在搜索同一内网中的服务器…';
+        else if (found.length) {
+          const okCount = found.filter((u) => connUi.lanProbed.get(u) === true).length;
+          tip.textContent = okCount
+            ? `找到 ${found.length} 个内网地址（${okCount} 个可连接），请选择要连接的服务器`
+            : `找到 ${found.length} 个内网地址，均未响应；请确认手机与主机在同一 Wi-Fi`;
+        } else if (connUi.lanSearched) tip.textContent = '未发现同一内网中的服务器，请确认手机与主机在同一 Wi-Fi，且主机服务端正在运行';
+        else tip.textContent = '搜索同一内网中的服务器';
+      }
+      if (!list) continue;
+      list.innerHTML = '';
+      if (connUi.lanBusy) {
+        list.hidden = true;
+      } else if (!found.length) {
+        list.hidden = true;
+      } else {
+        list.hidden = false;
+        for (const url of found) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'conn-server' + (url === connUi.lanSelected ? ' selected' : '');
+          btn.dataset.url = url;
+          const host = document.createElement('span');
+          host.className = 'cs-host';
+          host.textContent = lanServerLabel(url);
+          const st = document.createElement('span');
+          st.className = 'cs-state';
+          const pr = connUi.lanProbed.get(url);
+          st.textContent = pr === true ? '可连接' : pr === false ? '未响应' : '待检测';
+          btn.appendChild(host);
+          btn.appendChild(st);
+          list.appendChild(btn);
+        }
+      }
+      if (connectBtn) connectBtn.disabled = !connUi.lanSelected || connUi.lanBusy;
+    }
   }
   function updateConnModeUI() {
     for (const box of [els.connModeOpts, els.homeConnModeOpts]) {
@@ -297,33 +442,202 @@
       box.querySelectorAll('.keymode-card').forEach((c) => {
         c.classList.toggle('active', c.dataset.cmode === state.connMode);
       });
+      const detail = connDetailEl(box);
+      if (!detail) continue;
+      const show = state.connMode === 'lan' || state.connMode === 'ts' || state.connMode === 'pub';
+      detail.hidden = !show;
+      detail.querySelectorAll('[data-pane]').forEach((p) => {
+        p.hidden = p.dataset.pane !== state.connMode;
+      });
+      if (show) {
+        for (const kind of ['ts', 'pub']) {
+          const inp = detail.querySelector(`[data-conn-input="${kind}"]`);
+          if (!inp || document.activeElement === inp) continue;
+          let saved = '';
+          try { saved = localStorage.getItem(CONN_STORAGE_KEYS[kind]) || ''; } catch (_) { /* ignore */ }
+          if (saved) inp.value = saved;
+        }
+      }
     }
+    renderConnServers();
     let hint;
-    if (isLanHost()) hint = `当前：内网直连 ${location.hostname}`;
+    if (state.connMode === 'pub') hint = '公网连接';
+    else if (state.connMode === 'ts') hint = 'Tailscale 连接';
+    else if (state.connMode === 'lan') hint = isLanHost() ? `内网连接 ${location.hostname}` : '内网连接';
+    else if (isLanHost()) hint = `当前：内网连接 ${location.hostname}`;
     else if (isDirectHost()) hint = '当前：直连主机';
-    else if (state.lanUrls && state.lanUrls.length) hint = '当前：Tailscale（已发现内网地址）';
-    else hint = '当前：Tailscale';
+    else if (state.lanUrls && state.lanUrls.length) hint = '当前：自动（已发现内网地址）';
+    else hint = '当前：自动';
     if (els.connModeHint) els.connModeHint.textContent = hint;
     if (els.homeConnModeHint) els.homeConnModeHint.textContent = hint;
   }
   async function maybeAutoSwitchLan(ping) {
+    state.lanUrls = Array.isArray(ping.lanUrls) ? ping.lanUrls.filter(Boolean) : state.lanUrls;
+    if (state.connMode !== 'auto') return false;
     if (isDirectHost()) return false;
-    const lan = Array.isArray(ping.lanUrls) ? ping.lanUrls.filter(Boolean) : [];
-    state.lanUrls = lan;
+    const lan = state.lanUrls && state.lanUrls.length ? state.lanUrls : (Array.isArray(ping.lanUrls) ? ping.lanUrls.filter(Boolean) : []);
     if (!lan.length) return false;
-    if (state.connMode === 'ts') return false;
-    if (state.connMode === 'auto' && Date.now() < lanCooldownUntil()) return false;
+    if (Date.now() < lanCooldownUntil()) return false;
     if (state.lanSwitchTried) return false;
     state.lanSwitchTried = true;
     saveTsUrl(tsHomeUrl(ping));
     for (const url of lan) {
       if (await probeUrl(url, 1200)) {
-        location.replace(withConnParam(url, state.connMode));
+        location.replace(withConnParam(url, 'auto'));
         return true;
       }
     }
     try { localStorage.setItem('cp_lan_fail_until', String(Date.now() + LAN_FAIL_COOLDOWN_MS)); } catch (_) { /* ignore */ }
     return false;
+  }
+  function bindConnDetail(detail) {
+    if (!detail || detail.dataset.bound === '1') return;
+    detail.dataset.bound = '1';
+    detail.addEventListener('click', (e) => {
+      const discover = e.target.closest('[data-conn-discover]');
+      if (discover) { discoverLanServers(); return; }
+      const srv = e.target.closest('.conn-server');
+      if (srv) {
+        connUi.lanSelected = srv.dataset.url || '';
+        renderConnServers();
+        return;
+      }
+      if (e.target.closest('[data-conn-connect]')) { connectSelectedLan(); return; }
+      const save = e.target.closest('[data-conn-save]');
+      if (save) { saveConnAddress(save.dataset.connSave, detail); }
+    });
+    detail.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || !e.target.matches || !e.target.matches('[data-conn-input]')) return;
+      e.preventDefault();
+      saveConnAddress(e.target.dataset.connInput, detail);
+    });
+  }
+  function setServerUrlEverywhere(url, kind) {
+    try { localStorage.setItem(CONN_STORAGE_KEYS[kind], url); } catch (_) { /* ignore */ }
+    state.connMode = kind;
+    try { localStorage.setItem('cp_conn_mode', kind); } catch (_) { /* ignore */ }
+    for (const box of [els.connModeOpts, els.homeConnModeOpts]) {
+      const detail = connDetailEl(box);
+      if (!detail) continue;
+      const inp = detail.querySelector(`[data-conn-input="${kind}"]`);
+      if (inp) inp.value = url;
+      setConnMsg(detail, kind, '');
+    }
+    // 同步到原生壳：下次启动 / 离线仍使用这个地址
+    try {
+      if (window.FireflyNative && typeof window.FireflyNative.saveServerUrl === 'function') {
+        window.FireflyNative.saveServerUrl(url);
+      }
+    } catch (_) { /* ignore */ }
+    updateConnModeUI();
+  }
+  function saveConnAddress(kind, detail) {
+    if (kind !== 'ts' && kind !== 'pub') return;
+    const inp = detail && detail.querySelector(`[data-conn-input="${kind}"]`);
+    const raw = inp ? inp.value.trim() : '';
+    if (!raw) {
+      setConnMsg(detail, kind, kind === 'ts' ? '请填写 Tailscale IP 地址' : '请填写公网 IP 或域名');
+      if (inp) inp.focus();
+      return;
+    }
+    const url = buildEndpointUrl(raw);
+    if (!url) {
+      setConnMsg(detail, kind, '地址格式不正确，请重新输入');
+      if (inp) inp.focus();
+      return;
+    }
+    setServerUrlEverywhere(url, kind);
+    const go = () => {
+      if (state.settingsOpen) closeSettings();
+      location.replace(withConnParam(url, kind));
+    };
+    try {
+      if (window.cloudplay && typeof window.cloudplay.setServerUrl === 'function') {
+        Promise.resolve(window.cloudplay.setServerUrl(url)).catch(() => {}).then(go);
+        return;
+      }
+    } catch (_) { /* ignore */ }
+    go();
+  }
+  function connectSelectedLan() {
+    if (!connUi.lanSelected) {
+      notifyHome('请先查找并选择一台内网服务器');
+      return;
+    }
+    const target = connUi.lanSelected;
+    try {
+      if (new URL(target).origin === location.origin) {
+        notifyHome('当前已连接该内网服务器');
+        return;
+      }
+    } catch (_) { /* ignore */ }
+    clearLanCooldown();
+    saveTsUrl(tsHomeUrl(null));
+    state.connMode = 'lan';
+    try { localStorage.setItem('cp_conn_mode', 'lan'); } catch (_) { /* ignore */ }
+    updateConnModeUI();
+    if (state.settingsOpen) closeSettings();
+    location.replace(withConnParam(target, 'lan'));
+  }
+  async function discoverLanServers() {
+    if (connUi.lanBusy) return;
+    connUi.lanBusy = true;
+    connUi.lanSearched = false;
+    connUi.lanFound = [];
+    connUi.lanSelected = '';
+    connUi.lanProbed = new Map();
+    renderConnServers();
+    const urls = [];
+    const add = (raw) => {
+      if (!raw) return;
+      let s = String(raw).trim();
+      if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
+      try {
+        const u = new URL(s);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
+        if (!isLanHostName(u.hostname)) return;
+        u.pathname = '/'; u.search = ''; u.hash = '';
+        const out = u.toString();
+        if (!urls.includes(out)) urls.push(out);
+      } catch (_) { /* ignore */ }
+    };
+    for (const u of (state.lanUrls || [])) add(u);
+    if (isLanHost()) add(`https://${location.hostname}:${state.directHttpsPort || 9443}/`);
+    try {
+      const ping = await fetch('/api/ping', { cache: 'no-store' }).then((r) => (r && r.ok ? r.json() : null));
+      if (ping) {
+        state.directHttpsPort = Number(ping.directHttpsPort) || state.directHttpsPort;
+        if (Array.isArray(ping.lanUrls)) state.lanUrls = ping.lanUrls;
+        for (const u of (ping.lanUrls || [])) add(u);
+        if (isLanHost()) add(`https://${location.hostname}:${state.directHttpsPort || 9443}/`);
+      }
+    } catch (_) { /* ignore */ }
+    if (!urls.length) {
+      connUi.lanBusy = false;
+      connUi.lanSearched = true;
+      renderConnServers();
+      return;
+    }
+    const results = await Promise.all(urls.map(async (u) => [u, await probeUrl(u, 1600)]));
+    for (const [u, ok] of results) connUi.lanProbed.set(u, ok);
+    const reachable = results.filter((r) => r[1]).map((r) => r[0]);
+    const reachSet = new Set(reachable);
+    connUi.lanFound = reachable.concat(urls.filter((u) => !reachSet.has(u)));
+    if (reachable.length) connUi.lanSelected = reachable[0];
+    connUi.lanBusy = false;
+    connUi.lanSearched = true;
+    renderConnServers();
+  }
+  function isLanHostName(host) {
+    if (!host) return false;
+    const h = String(host).toLowerCase();
+    if (h === 'localhost' || isIpv4Host(h)) {
+      const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
+      if (!m) return h === 'localhost';
+      const a = Number(m[1]), b = Number(m[2]);
+      return (a === 192 && b === 168) || a === 10 || (a === 172 && b >= 16 && b <= 31);
+    }
+    return /\.(local|lan|home|internal)$/i.test(h);
   }
 
   // 手机浏览器只有在 HTTPS 安全上下文中才会提供 WebCodecs（VideoDecoder）
@@ -359,7 +673,7 @@
     try {
       res = await fetch(path, Object.assign({}, opts, { headers }));
     } catch (err) {
-      throw new Error(isDirectHost() ? '无法连接到主机，请确认主机地址与服务端在线' : '无法连接到主机，请确认 Tailscale 与服务端在线');
+      throw new Error(connFailHint(true));
     }
     if (res.status === 401) {
       showKeyModal();
@@ -485,8 +799,8 @@
       state.secureUrl = ping.httpsUrl || '';
       state.directHttpsPort = Number(ping.directHttpsPort) || 0;
       state.wtInfo = (ping.wt && ping.wt.host && ping.wt.port) ? ping.wt : null;
-      // 直连 IP 模式：不使用 Tailscale 域名/WebTransport
-      if (isDirectHost()) state.wtInfo = null;
+      // 直连 IP / Tailscale IP / IPv6 字面量：不使用 Tailscale 域名/WebTransport
+      if (isLiteralHost()) state.wtInfo = null;
       {
         const inf = ping.input || {};
         state.inputFlags = {
@@ -537,7 +851,7 @@
       setHostPill('bad', '主机不可达');
       updateTerminalHomeUI();
       renderWolPanel();
-      if (showError) showHomeToast(isDirectHost() ? '无法连接到主机，请确认主机地址与服务端在线' : '无法连接到主机，请确认 Tailscale 在线');
+      if (showError) showHomeToast(connFailHint(false));
       return;
     }
     if (state.authRequired && !state.key) {
@@ -967,6 +1281,7 @@
     releaseAllKeys();
     state.connState = 'idle';
     state.streamInfo = null;
+    state.captureRect = null;
     applyRemoteCursorMode();
     hideVirtualCursor();
     state.rtt = null;
@@ -1322,6 +1637,199 @@
       renderStreamSummary();
       els.streamNote.classList.add('error');
       els.streamNote.textContent = `保存失败：${err.message || err}`;
+    }
+  }
+
+  // ============================================================ 主机声音转发设置（设置页两个开关）
+  const DEFAULT_AUDIO_SETTINGS = { forwardGame: true, forwardDesktop: true };
+
+  function normalizeAudioSettings(a) {
+    const src = a && typeof a === 'object' ? a : {};
+    return { forwardGame: src.forwardGame !== false, forwardDesktop: src.forwardDesktop !== false };
+  }
+
+  function audioSettingsEqual(a, b) {
+    const x = normalizeAudioSettings(a);
+    const y = normalizeAudioSettings(b);
+    return x.forwardGame === y.forwardGame && x.forwardDesktop === y.forwardDesktop;
+  }
+
+  function renderAudioSettings(pillText, hintText, hintClass) {
+    const cur = normalizeAudioSettings(state.audioSettings || DEFAULT_AUDIO_SETTINGS);
+    if (els.audioForwardGame) els.audioForwardGame.checked = cur.forwardGame;
+    if (els.audioForwardDesktop) els.audioForwardDesktop.checked = cur.forwardDesktop;
+    const info = state.audioSettings || {};
+    if (els.audioModePill) {
+      let text = '虚拟声卡模式';
+      let cls = 'set-pill ok';
+      if (info.enabled === false) { text = '声音总开关已关闭'; cls = 'set-pill bad'; }
+      else if (!info.virtualCable) { text = '未检测到虚拟声卡'; cls = 'set-pill bad'; }
+      else if (!cur.forwardGame && !cur.forwardDesktop) { text = '不转发声音'; cls = 'set-pill'; }
+      els.audioModePill.className = cls;
+      els.audioModePill.textContent = pillText || text;
+    }
+    if (els.audioHint) {
+      let text = hintText || '';
+      let cls = 'set-inline-note';
+      if (!text) {
+        if (state.audioSaving) {
+          text = '正在保存并应用到主机…';
+        } else if (info.enabled === false) {
+          text = '主机端声音转发总开关（audio.enabled）已关闭，下面的开关保存后也不会生效。';
+          cls += ' warn';
+        } else if (!info.virtualCable) {
+          text = '主机未检测到 VB-Audio Virtual Cable：游戏声音无法单独路由，会回退为整机声音采集（主机也会听到游戏声音）。';
+          cls += ' warn';
+        } else {
+          const g = cur.forwardGame ? '转发' : '不转发';
+          const d = cur.forwardDesktop ? '转发' : '不转发';
+          text = `已保存：远程游戏时${g}游戏声音（主机不播放游戏声音，其它软件正常出声）；远程控制时${d}主机声音。`;
+          cls += state.audioSavedNote ? ' ok' : '';
+        }
+      } else if (hintClass) {
+        cls += ' ' + hintClass;
+      }
+      els.audioHint.className = cls;
+      els.audioHint.textContent = text;
+    }
+  }
+
+  async function refreshAudioSettings(force) {
+    if (!els.audioHint) return;
+    try {
+      const res = await api('/api/audio');
+      if (res && res.audio) {
+        state.audioSettings = res.audio;
+        state.audioLoaded = true;
+        if (!state.audioSaving) {
+          state.audioSavedNote = '';
+          renderAudioSettings();
+        }
+      }
+    } catch (err) {
+      if (!state.audioSettings) {
+        state.audioSettings = Object.assign({ enabled: true, virtualCable: true }, DEFAULT_AUDIO_SETTINGS);
+        renderAudioSettings();
+      }
+      if (force || !state.audioLoaded) {
+        renderAudioSettings('读取失败', `读取主机声音转发设置失败：${err.message || err}`, 'bad');
+      }
+    }
+  }
+
+  async function saveAudioSettingsFromPanel() {
+    if (state.audioSaving || !els.audioForwardGame || !els.audioForwardDesktop) return;
+    const next = {
+      forwardGame: !!els.audioForwardGame.checked,
+      forwardDesktop: !!els.audioForwardDesktop.checked,
+    };
+    const prev = normalizeAudioSettings(state.audioSettings || DEFAULT_AUDIO_SETTINGS);
+    if (state.audioLoaded && state.audioSettings && audioSettingsEqual(prev, next)) {
+      renderAudioSettings();
+      return;
+    }
+    state.audioSaving = true;
+    const box = els.audioForwardGame.closest('.audio-opts');
+    if (box) box.classList.add('busy');
+    renderAudioSettings();
+    try {
+      const res = await api('/api/audio', { method: 'POST', body: JSON.stringify(next) });
+      if (res && res.audio) state.audioSettings = res.audio;
+      else state.audioSettings = Object.assign({}, state.audioSettings || DEFAULT_AUDIO_SETTINGS, next);
+      state.audioLoaded = true;
+      state.audioSavedNote = 'saved';
+      state.audioSaving = false;
+      if (box) box.classList.remove('busy');
+      renderAudioSettings();
+      showHomeToast(next.forwardGame || next.forwardDesktop ? '声音转发设置已保存' : '已关闭全部声音转发');
+    } catch (err) {
+      state.audioSaving = false;
+      if (box) box.classList.remove('busy');
+      state.audioSettings = Object.assign({}, state.audioSettings || DEFAULT_AUDIO_SETTINGS, prev);
+      renderAudioSettings('保存失败', `保存主机声音转发设置失败：${err.message || err}`, 'bad');
+    }
+  }
+
+  // ============================================================ 虚拟桌面设置（设置页：远程控制虚拟桌面时是否把桌面图标移到虚拟屏）
+  const DEFAULT_DESKTOP_SETTINGS = { iconsToVirtual: false };
+
+  function normalizeDesktopSettings(d) {
+    const src = d && typeof d === 'object' ? d : {};
+    return { iconsToVirtual: !!src.iconsToVirtual };
+  }
+
+  function renderDesktopSettings(pillText, hintText, hintClass) {
+    const cur = normalizeDesktopSettings(state.desktopSettings || DEFAULT_DESKTOP_SETTINGS);
+    if (els.desktopIconsToVirtual) els.desktopIconsToVirtual.checked = cur.iconsToVirtual;
+    if (els.vdPill) {
+      els.vdPill.className = cur.iconsToVirtual ? 'set-pill ok' : 'set-pill';
+      els.vdPill.textContent = pillText || (cur.iconsToVirtual ? '图标移到虚拟屏' : '物理桌面保持不动');
+    }
+    if (els.desktopHint) {
+      let text = hintText || '';
+      let cls = 'set-inline-note';
+      if (!text) {
+        if (state.desktopSaving) {
+          text = '正在保存并应用到主机…';
+        } else if (cur.iconsToVirtual) {
+          text = '已开启：远程控制「虚拟桌面」期间虚拟屏临时切为主屏，Windows 原生桌面图标（含桌面快捷方式）显示在虚拟屏上；退出或断开后主屏自动还给物理屏。';
+        } else {
+          text = '已关闭：远程控制「虚拟桌面」期间物理屏保持主屏，物理桌面图标和窗口完全不动；虚拟屏只显示壁纸和任务栏。';
+        }
+      } else if (hintClass) {
+        cls += ' ' + hintClass;
+      }
+      els.desktopHint.className = cls;
+      els.desktopHint.textContent = text;
+    }
+  }
+
+  async function refreshDesktopSettings(force) {
+    if (!els.desktopHint) return;
+    try {
+      const res = await api('/api/desktop');
+      if (res && res.desktop) {
+        state.desktopSettings = normalizeDesktopSettings(res.desktop);
+        state.desktopLoaded = true;
+        if (!state.desktopSaving) renderDesktopSettings();
+      }
+    } catch (err) {
+      if (!state.desktopSettings) {
+        state.desktopSettings = Object.assign({}, DEFAULT_DESKTOP_SETTINGS);
+        renderDesktopSettings();
+      }
+      if (force || !state.desktopLoaded) {
+        renderDesktopSettings('读取失败', `读取主机虚拟桌面设置失败：${err.message || err}`, 'bad');
+      }
+    }
+  }
+
+  async function saveDesktopSettingsFromPanel() {
+    if (state.desktopSaving || !els.desktopIconsToVirtual) return;
+    const next = { iconsToVirtual: !!els.desktopIconsToVirtual.checked };
+    const prev = normalizeDesktopSettings(state.desktopSettings || DEFAULT_DESKTOP_SETTINGS);
+    if (state.desktopLoaded && prev.iconsToVirtual === next.iconsToVirtual) {
+      renderDesktopSettings();
+      return;
+    }
+    state.desktopSaving = true;
+    const box = els.desktopIconsToVirtual.closest('.audio-opts');
+    if (box) box.classList.add('busy');
+    renderDesktopSettings();
+    try {
+      const res = await api('/api/desktop', { method: 'POST', body: JSON.stringify(next) });
+      if (res && res.desktop) state.desktopSettings = normalizeDesktopSettings(res.desktop);
+      else state.desktopSettings = next;
+      state.desktopLoaded = true;
+      state.desktopSaving = false;
+      if (box) box.classList.remove('busy');
+      renderDesktopSettings();
+      showHomeToast(next.iconsToVirtual ? '已开启：虚拟桌面将显示桌面图标' : '已关闭：远程控制虚拟桌面不再移动物理桌面图标');
+    } catch (err) {
+      state.desktopSaving = false;
+      if (box) box.classList.remove('busy');
+      state.desktopSettings = Object.assign({}, prev);
+      renderDesktopSettings('保存失败', `保存主机虚拟桌面设置失败：${err.message || err}`, 'bad');
     }
   }
 
@@ -2554,6 +3062,7 @@
         }
         renderTargetOptions();
         state.streamInfo = normalizeStream(msg.stream) || msg.stream || null;
+        applyCaptureRect(msg.capture);
         applyRemoteCursorMode();
         applyPlayerModeChrome();
         // 主机声音：ready 里 stream.audio=false 表示主机未开启声音转发；具体 Opus 配置随后的 audio 消息下发
@@ -2612,6 +3121,9 @@
           showToast('检测到网络拥塞，正在切换到更稳定的连接…', 3000);
           scheduleReconnect('网络拥塞，正在切换连接');
         }
+      } else if (msg.type === 'capture') {
+        // 主机采集源矩形变化（窗口移动/缩放、启动器→游戏本体、模式切换）：更新触控换算并重新排版画面
+        applyCaptureRect(msg.capture);
       } else if (msg.type === 'config') {
         reconnectForStreamChange(msg.stream || null);
       } else if (msg.type === 'audio') {
@@ -2939,7 +3451,28 @@
     applyVideoTransform();
   }
 
-  // 画布按视频真实宽高比等比缩放（contain），不依赖 object-fit，避免不同屏幕比例下被拉伸变形
+  // 主机下发的采集源矩形（屏幕像素）：只用来算画面内容的宽高比，坐标换算仍交给主机按同一矩形做
+  function applyCaptureRect(cap) {
+    const ok = cap && Number(cap.width) > 0 && Number(cap.height) > 0;
+    const next = ok ? { width: Number(cap.width), height: Number(cap.height) } : null;
+    const prev = state.captureRect;
+    if (prev === next || (prev && next && prev.width === next.width && prev.height === next.height)) return;
+    state.captureRect = next;
+    layoutVideo();
+  }
+
+  // 画面内容（采集矩形）的宽高比；没有拿到主机信息时退回 canvas 位图比例（与旧行为一致）
+  function sourceAspect() {
+    const cr = state.captureRect;
+    if (cr && cr.width > 0 && cr.height > 0) return cr.width / cr.height;
+    const vw = els.video ? (els.video.width || 16) : 16;
+    const vh = els.video ? (els.video.height || 9) : 9;
+    return vw / vh;
+  }
+
+  // 画布按「画面内容」的真实宽高比等比缩放（contain），不依赖 object-fit，避免不同屏幕比例下被拉伸变形。
+  // 主机把采集矩形等比缩放 + 居中补黑边写进固定 16:9 的帧里：画布盒要按同样比例放大，
+  // 让真正的内容铺满屏幕（补出的黑边落在屏幕外被裁掉），源不是 16:9 时画面也不会被黑边挤小。
   function layoutVideo() {
     const canvas = els.video;
     if (!canvas) return;
@@ -2949,11 +3482,16 @@
     if (!r.width || !r.height) return;
     const vw = canvas.width || 16;
     const vh = canvas.height || 9;
-    const ar = vw / vh;
-    let w = r.width, h = r.width / ar;
-    if (h > r.height) { h = r.height; w = r.height * ar; }
-    w = Math.max(1, Math.round(w));
-    h = Math.max(1, Math.round(h));
+    const outAr = vw / vh;
+    const srcAr = sourceAspect();
+    // 画面内容适配 host 的显示尺寸
+    let cw = r.width, ch = r.width / srcAr;
+    if (ch > r.height) { ch = r.height; cw = r.height * srcAr; }
+    // 内容在输出帧位图里占的尺寸（像素）
+    let bw, bh;
+    if (srcAr >= outAr) { bw = vw; bh = bw / srcAr; } else { bh = vh; bw = bh * srcAr; }
+    const w = Math.max(1, Math.round(cw * (vw / bw)));
+    const h = Math.max(1, Math.round(ch * (vh / bh)));
     canvas.style.width = w + 'px';
     canvas.style.height = h + 'px';
     canvas.style.left = Math.round((r.width - w) / 2) + 'px';
@@ -2967,9 +3505,9 @@
 
   function contentRect() {
     const r = els.video.getBoundingClientRect();
-    const vw = els.video.width || 16;
-    const vh = els.video.height || 9;
-    const ar = vw / vh;
+    // 用画面内容的宽高比（而非 canvas 位图比例）：帧里补了黑边时内容只占中间一块，
+    // 触控必须按内容区域换算，否则源不是 16:9 时越靠画面边缘点偏得越多。
+    const ar = sourceAspect();
     let w = r.width, h = r.width / ar;
     if (h > r.height) { h = r.height; w = r.height * ar; }
     return { x: r.left + (r.width - w) / 2, y: r.top + (r.height - h) / 2, w, h };
@@ -2996,7 +3534,8 @@
     const c = contentRect();
     const px = Math.round(c.x + x * c.w);
     const py = Math.round(c.y + y * c.h);
-    els.virtualCursor.style.transform = `translate(${px}px, ${py}px)`;
+    // 指针图标的尖端在 24x24 图里的 (4,2) 位置：把图标左上角往左上挪，让尖端正好落在实际落点上
+    els.virtualCursor.style.transform = `translate(${px - 4}px, ${py - 2}px)`;
     els.virtualCursor.hidden = false;
     clearTimeout(hideVirtualCursor._t);
     hideVirtualCursor._t = setTimeout(() => { els.virtualCursor.hidden = true; }, 1800);
@@ -3725,38 +4264,25 @@
     btn.addEventListener('contextmenu', (e) => e.preventDefault());
   });
 
-  // ---------------- 连接方式：自动 / Tailscale / 内网直连（串流设置弹窗 + 首页设置 tab 共用）
+  // ---------------- 连接方式：自动 / 内网连接 / Tailscale 连接 / 公网连接（串流设置弹窗 + 首页设置 tab 共用）
   function notifyHome(msg) {
     if (state.view === 'home') showHomeToast(msg);
     else showToast(msg);
   }
   function switchConnMode(mode) {
-    if (mode !== 'auto' && mode !== 'lan' && mode !== 'ts') return;
+    if (mode !== 'auto' && mode !== 'lan' && mode !== 'ts' && mode !== 'pub') return;
     state.connMode = mode;
     try { localStorage.setItem('cp_conn_mode', mode); } catch (err) { /* ignore */ }
-    if (state.settingsOpen) closeSettings();
-    updateConnModeUI();
-    const lan = state.lanUrls || [];
-    if (mode === 'ts') {
-      if (isDirectHost()) {
-        const ts = tsHomeUrl(null);
-        if (ts) { saveTsUrl(ts); location.replace(withConnParam(ts, 'ts')); return; }
-        notifyHome('未找到 Tailscale 地址，请确认主机 Tailscale 在线');
-      } else {
-        notifyHome('已切换为 Tailscale 连接');
+    for (const box of [els.connModeOpts, els.homeConnModeOpts]) {
+      const detail = connDetailEl(box);
+      if (detail) {
+        detail.querySelectorAll('[data-conn-msg]').forEach((el) => { el.textContent = ''; el.hidden = true; });
       }
-      return;
     }
-    if (mode === 'lan') {
-      if (isLanHost()) { updateConnModeUI(); notifyHome('当前已是内网直连'); return; }
-      if (!lan.length) { updateConnModeUI(); notifyHome('主机未检测到内网地址，请确认手机与主机在同一 Wi-Fi'); return; }
-      clearLanCooldown();
-      saveTsUrl(tsHomeUrl(null));
-      updateConnModeUI();
-      location.replace(withConnParam(lan[0], 'lan'));
-      return;
-    }
-    // auto
+    updateConnModeUI();
+    // 内网连接 / Tailscale / 公网：先切换到对应面板，由用户查找或填写地址后再连接
+    if (mode !== 'auto') return;
+    if (state.settingsOpen) closeSettings();
     clearLanCooldown();
     state.lanSwitchTried = false;
     updateConnModeUI();
@@ -3766,14 +4292,17 @@
     }
     notifyHome('已切换为自动选择线路');
   }
-  for (const box of [els.connModeOpts, els.homeConnModeOpts]) {
-    if (!box) continue;
+  function bindConnOptsBox(box) {
+    if (!box) return;
     box.addEventListener('click', (e) => {
       const card = e.target.closest('.keymode-card');
       if (!card || card.disabled) return;
       switchConnMode(card.dataset.cmode);
     });
+    bindConnDetail(connDetailEl(box));
   }
+  bindConnOptsBox(els.connModeOpts);
+  bindConnOptsBox(els.homeConnModeOpts);
 
   els.keyModeOpts.addEventListener('click', (e) => {
     const card = e.target.closest('.keymode-card');
@@ -3797,6 +4326,11 @@
   // ---------------- 画质 / 帧率设置（首页「设置」tab 内联；原弹窗已迁移）
   if (els.streamApply) els.streamApply.addEventListener('click', applyStreamSettings);
   if (els.streamRefresh) els.streamRefresh.addEventListener('click', () => { refreshStreamSettings(true); });
+  if (els.audioForwardGame) els.audioForwardGame.addEventListener('change', saveAudioSettingsFromPanel);
+  if (els.audioForwardDesktop) els.audioForwardDesktop.addEventListener('change', saveAudioSettingsFromPanel);
+  if (els.audioRefresh) els.audioRefresh.addEventListener('click', () => { state.audioSavedNote = ''; refreshAudioSettings(true); });
+  if (els.desktopIconsToVirtual) els.desktopIconsToVirtual.addEventListener('change', saveDesktopSettingsFromPanel);
+  if (els.desktopRefresh) els.desktopRefresh.addEventListener('click', () => { refreshDesktopSettings(true); });
   if (els.streamBr) {
     els.streamBr.addEventListener('input', () => {
       if (!state.streamDraft) return;
@@ -4120,6 +4654,8 @@
     updateTerminalHomeUI();
     renderWolPanel();
     refreshStreamSettings(false);
+    refreshAudioSettings(false);
+    refreshDesktopSettings(false);
     state.wolFetchedAt = Date.now();
     refreshWolInfo();
     refreshWindows(false);

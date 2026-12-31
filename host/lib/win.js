@@ -1,6 +1,6 @@
 'use strict';
 /**
- * 萤火云游戏 · Windows 输入与窗口控制（koffi FFI + user32/kernel32）
+ * 远程游戏 · Windows 输入与窗口控制（koffi FFI + user32/kernel32）
  * 鼠标绝对移动 / 按键 / 滚轮 / 键盘扫描码 / Unicode 文本 / 窗口枚举与前台聚焦
  */
 const koffi = require('koffi');
@@ -150,14 +150,26 @@ function clientRectOnScreen(hwnd) {
   }
 }
 
+/** 归一化坐标 → 矩形内物理像素（左上角像素 = left/top，右下角像素 = left+width-1/top+height-1） */
+function normToRectPx(rect, x, y) {
+  const left = Number(rect.left) || 0;
+  const top = Number(rect.top) || 0;
+  const w = Math.max(1, Number(rect.width) || 1);
+  const h = Math.max(1, Number(rect.height) || 1);
+  // 用 width-1 换算：x=1 落在最后一列像素上，避免越界 1px 跑到相邻显示器上
+  const px = left + clamp01(x) * (w - 1);
+  const py = top + clamp01(y) * (h - 1);
+  return [px, py];
+}
+
 /** 把「相对目标窗口客户区的 0..1 坐标」转成屏幕物理像素；没有可用窗口时退回整屏 */
 function normToScreenPx(hwnd, x, y) {
   const cr = hwnd ? clientRectOnScreen(hwnd) : null;
   if (cr && cr.width > 4 && cr.height > 4) {
-    return [cr.left + clamp01(x) * cr.width, cr.top + clamp01(y) * cr.height];
+    return normToRectPx(cr, x, y);
   }
   const [sw, sh] = screenSize();
-  return [clamp01(x) * sw, clamp01(y) * sh];
+  return [clamp01(x) * Math.max(1, sw - 1), clamp01(y) * Math.max(1, sh - 1)];
 }
 
 /** 屏幕物理像素 → SendInput 绝对坐标（按整个虚拟桌面归一化，支持多显示器/虚拟屏） */
@@ -175,11 +187,10 @@ function mouseMoveTo(hwnd, x, y) {
   sendInputs([mouseInput(ax, ay, 0, MOVE | ABSOLUTE | VIRTUALDESK)]);
 }
 
-/** 相对指定显示器矩形的规范化坐标移动鼠标（远程控制：物理桌面 / 虚拟桌面） */
+/** 相对指定显示器/窗口矩形的规范化坐标移动鼠标（远程控制：物理桌面 / 虚拟桌面 / 采集矩形） */
 function mouseMoveToRect(rect, x, y) {
   if (!rect) return;
-  const px = rect.left + clamp01(x) * rect.width;
-  const py = rect.top + clamp01(y) * rect.height;
+  const [px, py] = normToRectPx(rect, x, y);
   const [ax, ay] = pxToAbs(px, py);
   sendInputs([mouseInput(ax, ay, 0, MOVE | ABSOLUTE | VIRTUALDESK)]);
 }
@@ -202,14 +213,13 @@ function mouseButton(button, down, x, y, hwnd) {
   sendInputs(list);
 }
 
-/** 远程控制：在指定显示器矩形内点击/抬起 */
+/** 远程控制：在指定显示器/窗口矩形内点击/抬起 */
 function mouseButtonInRect(button, down, x, y, rect) {
   const flags = BUTTON_FLAGS[Number(button) | 0];
   if (!flags) return;
   const list = [];
   if (rect && x !== undefined && x !== null && y !== undefined && y !== null) {
-    const px = rect.left + clamp01(x) * rect.width;
-    const py = rect.top + clamp01(y) * rect.height;
+    const [px, py] = normToRectPx(rect, x, y);
     const [ax, ay] = pxToAbs(px, py);
     list.push(mouseInput(ax, ay, 0, MOVE | ABSOLUTE | VIRTUALDESK));
   }
@@ -639,58 +649,97 @@ function getLogicalDrives() {
 }
 
 /**
- * 找游戏窗口：优先本次启动进程（含子进程）的窗口 → 标题/类名关键词 → 启动后新出现的大窗口。
- * beforePids 是启动前已存在的进程，兜底匹配时排除它们的窗口，
- * 防止把「启动前就运行的启动器 / 聊天工具」新弹出的窗口误认成游戏。
+ * 找游戏窗口：优先本次启动进程（含子进程）的窗口（最可信，只在这些窗口里选）；进程树里没有窗口时
+ * 才退回标题/类名/进程名关键词匹配，最后才是「启动后新出现的大窗口」兜底。
+ * beforePids 是启动前已存在的进程：启动上下文里它们的关键词命中窗口默认不当作游戏本体
+ * （同名前缀的第三方工具/脚本窗口、浏览器攻略页会被标题关键词误命中，进而被拖到虚拟屏）；
+ * 只有本次启动的进程已经退出（游戏由已存在的平台进程/旧实例接管）时，才通过 opts.allowPreexisting 放行。
  */
-function findGameWindow(pids, tokens, beforeHwnds, beforePids) {
-  const wins = listWindows().filter((w) => w.area >= 24000 && !SYSTEM_TITLES.has(w.title));
-  if (!wins.length) return 0;
+function findGameWindow(pids, tokens, beforeHwnds, beforePids, opts) {
+  const allWins = listWindows();
+  // 过滤放在纯选择函数里做（也方便单测）
   const pidSet = pids instanceof Set ? pids : new Set(pids || []);
-  const tokenList = (tokens || []).map((t) => String(t).toLowerCase()).filter((t) => t.length >= 2);
-  const oldPids = beforePids instanceof Set ? beforePids : new Set(beforePids || []);
-  const freshOnly = oldPids.size > 0;
-
+  const tree = new Set(pidSet);
+  for (const pid of pidSet) {
+    try {
+      for (const d of descendantPids(pid)) tree.add(d);
+    } catch (_) { /* ignore */ }
+  }
   const nameByPid = new Map();
   for (const p of listProcesses()) nameByPid.set(p.pid, String(p.name || '').toLowerCase());
-  const launcherRe = /启动器|登录器|更新器|launcher|updater|splash/i;
-  const isLauncherWin = (w) => launcherRe.test(w.title) || launcherRe.test(nameByPid.get(w.pid) || '');
+  const [sw, sh] = screenSize();
+  const ctx = {
+    tree,
+    tokenList: (tokens || []).map((t) => String(t).toLowerCase()).filter((t) => t.length >= 2),
+    oldPids: beforePids instanceof Set ? beforePids : new Set(beforePids || []),
+    beforeHwnds: beforeHwnds || null,
+    allowPreexisting: !!(opts && opts.allowPreexisting),
+    fgHwnd: getForegroundWindow(),
+    fgMinArea: Math.max(24000, Math.round(sw * sh * 0.08)),
+  };
+  return pickGameWindowHwnd(allWins, nameByPid, ctx);
+}
 
-  // 候选窗口 = 本次启动进程（含子进程）的窗口 ∪ 关键词匹配（标题/类名/进程名）的窗口。
-  // 关键词匹配不排除启动前已存在的进程：已经开着的游戏/启动器窗口也要能直接接管。
-  const candMap = new Map();
-  const addCand = (w) => { if (!candMap.has(w.hwnd)) candMap.set(w.hwnd, w); };
-  if (pidSet.size) {
-    const tree = new Set(pidSet);
-    for (const pid of pidSet) {
-      for (const d of descendantPids(pid)) tree.add(d);
-    }
-    for (const w of wins) if (tree.has(w.pid)) addCand(w);
-  }
-  if (tokenList.length) {
-    for (const w of wins) {
-      const hay = (w.title + ' ' + w.class + ' ' + (nameByPid.get(w.pid) || '')).toLowerCase();
-      if (tokenList.some((t) => hay.includes(t))) addCand(w);
-    }
-  }
-  if (candMap.size) {
-    const cands = Array.from(candMap.values());
-    // 多阶段启动器（例如 白银之城：TapTap → 白银之城启动器 → 游戏本体）跟随当前前台窗口，
-    // 用户操作到哪一步，串流就显示哪一步的窗口。
-    const fg = getForegroundWindow();
-    if (fg) {
-      const [sw, sh] = screenSize();
-      const minFgArea = Math.max(24000, Math.round(sw * sh * 0.08));
-      const fgWin = cands.find((w) => w.hwnd === fg && w.area >= minFgArea);
+const GAME_LAUNCHER_RE = /启动器|登录器|更新器|launcher|updater|splash/i;
+const BROWSER_PROC_RE = /^(msedge|chrome|firefox|iexplore|brave|opera|vivaldi|360se|360chrome|qqbrowser|sogouexplorer|quark|ucbrowser)\.exe$/i;
+
+/**
+ * 纯选择逻辑：从窗口列表中挑出游戏窗口句柄（0=没有）。
+ *  1) 优先本次启动进程树（含子进程）自己的窗口，只在这些窗口里选——不把「标题关键词命中」的其他进程窗口
+ *     混进来一起比大小/比前台，否则「绝区零 一条龙」这类同名前缀的脚本工具窗口会被当成游戏窗口
+ *     （拖到虚拟屏、被采集、被聚焦，且前台一换就在两者之间来回跳）。
+ *  2) 进程树里还没有窗口时，才退回标题/类名/进程名关键词匹配（游戏本体不在子进程树里的情况，
+ *     如由 Steam/TapTap 等已存在的平台进程拉起，或直接接管已运行的游戏窗口）。
+ *     启动上下文里（oldPids 非空）启动前就存在的进程窗口默认排除——它们可能是同名前缀的脚本工具、
+ *     浏览器攻略页；只有本次启动的进程已退出（allowPreexisting，游戏交给外部平台/旧实例接管）才放行。
+ *  3) 最后兜底：启动后新出现的大窗口（排除启动前已存在进程的窗口）。
+ * 一组候选里：优先当前前台（多阶段启动器：用户操作到哪一步就跟着显示哪一步的窗口），
+ * 否则优先游戏本体（标题/进程名带 启动器/launcher/updater 的不算），同类取面积最大。
+ */
+function pickGameWindowHwnd(allWins, nameByPid, ctx) {
+  const wins = (allWins || []).filter((w) => w.area >= 24000 && !SYSTEM_TITLES.has(w.title));
+  if (!wins.length) return 0;
+  const tree = ctx.tree || new Set();
+  const tokenList = ctx.tokenList || [];
+  const oldPids = ctx.oldPids || new Set();
+  const freshOnly = oldPids.size > 0;
+  const isLauncherWin = (w) => GAME_LAUNCHER_RE.test(w.title || '') || GAME_LAUNCHER_RE.test(nameByPid.get(w.pid) || '');
+  const pickBest = (cands) => {
+    if (ctx.fgHwnd) {
+      const fgWin = cands.find((w) => w.hwnd === ctx.fgHwnd && w.area >= (ctx.fgMinArea || 24000));
       if (fgWin) return fgWin.hwnd;
     }
-    // 否则优先游戏本体（标题/进程名带 启动器/launcher/updater 的视为启动器），同类取面积最大
     const gameWins = cands.filter((w) => !isLauncherWin(w));
     const pool = gameWins.length ? gameWins : cands;
     return pool.reduce((a, b) => (b.area > a.area ? b : a)).hwnd;
+  };
+
+  // 1) 本次启动进程树（含子进程）自己的窗口
+  const treeCands = tree.size ? wins.filter((w) => tree.has(w.pid)) : [];
+  if (treeCands.length) return pickBest(treeCands);
+
+  // 2) 关键词匹配兜底：进程名命中的优先（确实就是游戏的 exe），其次才是仅标题/类名命中
+  //    （排除浏览器窗口——标题里带游戏英文名的攻略页/GitHub 仓库页不是游戏）。
+  const tokProc = [];
+  const tokTitle = [];
+  if (tokenList.length) {
+    for (const w of wins) {
+      const procName = nameByPid.get(w.pid) || '';
+      const procHit = tokenList.some((t) => procName.includes(t));
+      const hayHit = procHit || tokenList.some((t) => ((w.title || '') + ' ' + (w.class || '')).toLowerCase().includes(t));
+      if (!hayHit) continue;
+      if (freshOnly && oldPids.has(w.pid) && !ctx.allowPreexisting) continue;
+      if (procHit) tokProc.push(w);
+      else if (!BROWSER_PROC_RE.test(procName)) tokTitle.push(w);
+    }
   }
-  if (beforeHwnds) {
-    const fresh = wins.filter((w) => !beforeHwnds.has(w.hwnd) && w.title && !oldPids.has(w.pid));
+  if (tokProc.length) return pickBest(tokProc);
+  if (tokTitle.length) return pickBest(tokTitle);
+
+  // 3) 启动后新出现的大窗口
+  if (ctx.beforeHwnds) {
+    const fresh = wins.filter((w) => !ctx.beforeHwnds.has(w.hwnd) && w.title
+      && !oldPids.has(w.pid) && !BROWSER_PROC_RE.test(nameByPid.get(w.pid) || ''));
     if (fresh.length) return fresh.reduce((a, b) => (b.area > a.area ? b : a)).hwnd;
   }
   return 0;
@@ -699,9 +748,9 @@ function findGameWindow(pids, tokens, beforeHwnds, beforePids) {
 module.exports = {
   cursorPos, screenSize, virtualScreenRect, mouseMoveNorm, mouseMoveTo, mouseMoveToRect, mouseMoveRel,
   mouseButton, mouseButtonInRect, mouseWheel,
-  sendKey, scanInfo, typeUnicode, normToScreenPx, listWindows, listProcesses, descendantPids, isAdmin, getLogicalDrives,
+  sendKey, scanInfo, typeUnicode, normToScreenPx, normToRectPx, listWindows, listProcesses, descendantPids, isAdmin, getLogicalDrives,
   getForegroundWindow, isWindow, isWindowVisible, isIconic,
-  focusWindow, postMessage, findGameWindow, getWindowTitle, clientRectOnScreen,
+  focusWindow, postMessage, findGameWindow, pickGameWindowHwnd, getWindowTitle, clientRectOnScreen,
   windowRect, ensureWindowOnMonitor, desktopIconsHidden, setDesktopIconsVisible,
   taskbarOnAllDisplays, setTaskbarOnAllDisplays, windowPid,
 };

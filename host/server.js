@@ -1,6 +1,6 @@
 'use strict';
 /**
- * 萤火云游戏 · 主机端服务（Node.js）
+ * 远程游戏 · 主机端服务（Node.js）
  *
  *  玩家轻端（Web）：http://<Tailscale IP>:8765/     —— 选白名单游戏、看画面、发键鼠/触控
  *  服务端控制台（网页，仅本机）：http://127.0.0.1:8765/admin
@@ -25,11 +25,10 @@ const displays = require('./lib/displays');
 const { StreamEncoder, h264ProfileFor, makeSig } = require('./lib/capture');
 const { GameRuntime } = require('./lib/runtime');
 const uac = require('./lib/uac');
-const iconMirror = require('./lib/iconmirror');
 const vhid = require('./lib/vhid');
 const wtLib = require('./lib/wt');
 const audio = require('./lib/audio');
-const audioEp = require('./lib/audioendpoint');
+const { GameAudioRouter } = require('./lib/audioroute');
 const terminalLib = require('./lib/terminal');
 const wol = require('./lib/wol');
 
@@ -72,6 +71,18 @@ let games = { games: [] };
 let encoder = null;
 let runtime = null;
 let encoderRestartPending = null;
+// 当前串流实际采集的源矩形（屏幕物理像素）：游戏窗口客户区（裁剪到所在显示器内）或所选显示器整屏。
+// 视频帧经过「等比缩放 + 居中补黑边」写入固定 16:9 输出，源不是 16:9 时画面内容只占帧内中间一块；
+// 客户端按这块矩形的比例换算触控坐标，主机输入也按同一矩形注入，保证点哪打哪。
+// { kind: 'window' | 'desktop', hwnd, rect: { left, top, width, height } }
+let captureRectInfo = null;
+
+function captureRectPublic() {
+  const c = captureRectInfo;
+  if (!c || !c.rect) return null;
+  const r = c.rect;
+  return { kind: c.kind, left: r.left, top: r.top, width: r.width, height: r.height };
+}
 const conn = {
   ws: null, since: 0, ip: '', frames: 0, dropped: 0, everConnected: false, mode: '', desktopTarget: '',
   // 低延迟自适应码率：adaptScale 为当前码率系数（1 = 配置码率），根据客户端上报的 RTT 与发送缓冲升降
@@ -89,8 +100,120 @@ let directHttpsServer = null;
 let terminalHub = null;
 // 控制电脑（虚拟桌面）期间是否把虚拟屏切成了主屏（让虚拟桌面拥有图标和任务栏）
 let desktopVirtualPrimary = false;
-// 游戏模式「只转发游戏声音」：把非游戏进程的音频会话静音（只恢复我们自己静音过的会话）
-const sessionMuter = new audioEp.SessionMuter();
+// 虚拟声卡模式：把游戏进程树的声音输出路由到虚拟声卡（CABLE Input），其它软件仍走默认扬声器
+const gameAudioRouter = new GameAudioRouter();
+
+// ---------------------------------------------------------------- 声音转发（按连接模式 + 两个开关同步）
+function audioPlayerConnected() {
+  return !!(conn.ws && conn.ws.readyState === 1);
+}
+
+/** 当前连接是否需要转发声音：null | 'game'（远程游戏）| 'desktop'（远程控制/桌面） */
+function audioDesiredSource() {
+  if (!audio.isEnabled()) return null;
+  if (!audioPlayerConnected()) return null;
+  const c = audio.hub.cfg || {};
+  if (conn.mode === 'game') return c.forwardGame !== false ? 'game' : null;
+  if (conn.mode === 'desktop') return c.forwardDesktop !== false ? 'desktop' : null;
+  return null;
+}
+
+/** 游戏声音是否需要走虚拟声卡路由（总开关 + 转发游戏声音开关 + 虚拟声卡可用） */
+function audioRoutingAllowed() {
+  if (!audio.isEnabled()) return false;
+  if ((audio.hub.cfg || {}).forwardGame === false) return false;
+  try { audio.refreshPlan(); } catch (_) { /* ignore */ }
+  return audio.isVirtualCable();
+}
+
+function audioPublicSettings() {
+  const c = audio.hub.cfg || {};
+  return {
+    enabled: audio.isEnabled(),
+    forwardGame: c.forwardGame !== false,
+    forwardDesktop: c.forwardDesktop !== false,
+    mode: c.mode || 'vbcable',
+    effectiveMode: audio.status().effectiveMode || (audio.isVirtualCable() ? 'vbcable' : 'loopback'),
+    virtualCable: audio.isVirtualCable(),
+    bitrate: c.bitrate || 64000,
+    wantSource: audio.hub.wantSource || '',
+  };
+}
+
+function collectGamePids(entry) {
+  const set = new Set();
+  const addTree = (pid) => {
+    const p = Number(pid) || 0;
+    if (!p) return;
+    set.add(p);
+    try { for (const d of win.descendantPids(p)) set.add(d); } catch (_) { /* ignore */ }
+  };
+  if (entry) {
+    addTree(entry.pid);
+    try { addTree(win.windowPid(entry.hwnd)); } catch (_) { /* ignore */ }
+  }
+  return Array.from(set);
+}
+
+let audioTickErrAt = 0;
+/**
+ * 每秒 / 连接 / 断开 / 保存设置 / 游戏变化时调用：同步采集进程与游戏声音路由。
+ *
+ * 游戏声音路由（虚拟声卡）状态机：
+ *   - 允许路由（总开关开 + 转发游戏声音开 + 虚拟声卡可用）：
+ *       · 玩家已连接且是游戏模式：按当前游戏进程树布防（armGame + tick），玩家连上前已预写的策略保留；
+ *       · 玩家未连接但已有预写/路由状态（刚通过手机启动游戏、玩家端 WS 还没连上的间隙）：
+ *         保留预写策略并继续维护路由，避免游戏第一路声音漏到主机扬声器；玩家断开时已显式清理，不会自动重新布防；
+ *       · 玩家已连接但是远程控制/桌面模式：清理路由，游戏声音回到主机（由 loopback 采集转发）。
+ *   - 不允许路由：清理全部路由与预写策略。
+ */
+function audioTick(why) {
+  try { audio.refreshPlan(); } catch (_) { /* ignore */ }
+  const connected = audioPlayerConnected();
+  const source = audioDesiredSource();
+  try {
+    audio.syncCapture(source, why);
+  } catch (err) {
+    const now = Date.now();
+    if (now - audioTickErrAt > 10000) {
+      audioTickErrAt = now;
+      log.warn('audio syncCapture error:', (err && err.message) || err);
+    }
+  }
+  try {
+    const c = audio.hub.cfg || {};
+    const routeAllowed = audio.isEnabled() && c.forwardGame !== false && audio.isVirtualCable();
+    gameAudioRouter.configure({ enabled: audio.isEnabled(), forwardGame: c.forwardGame !== false });
+    const entry = runtime && runtime.active;
+    if (!routeAllowed) {
+      if (gameAudioRouter.hasActiveState()) gameAudioRouter.cleanupRouting('audio route off (' + (why || 'tick') + ')');
+      return;
+    }
+    gameAudioRouter.setCable(audio.getCable());
+    if (source === 'game') {
+      if (entry) {
+        gameAudioRouter.armGame(entry.game, entry.pid);
+        gameAudioRouter.tick(collectGamePids(entry));
+      } else if (gameAudioRouter.hasActiveState()) {
+        gameAudioRouter.cleanupRouting('no active game');
+      }
+    } else if (!connected && source === null && entry && gameAudioRouter.hasActiveState()) {
+      // 玩家尚未连上 / 刚从手机启动游戏的间隙：保留并维护已预写的游戏路由
+      gameAudioRouter.tick(collectGamePids(entry));
+    } else if (gameAudioRouter.hasActiveState()) {
+      const reason = source === 'desktop'
+        ? 'desktop mode'
+        : (connected ? 'audio source off (' + (why || 'tick') + ')' : 'player disconnected (' + (why || 'tick') + ')');
+      gameAudioRouter.cleanupRouting(reason);
+    }
+  } catch (err) {
+    const now = Date.now();
+    if (now - (audioTick._routeErrAt || 0) > 10000) {
+      audioTick._routeErrAt = now;
+      log.warn('audio route tick error:', (err && err.message) || err);
+    }
+  }
+}
 
 // ---------------------------------------------------------------- 低延迟自适应码率
 // 视频和输入共用一条 WebSocket：只要发送缓冲/网络链路开始排队，画面延迟就会从几十毫秒涨到几百毫秒甚至数秒。
@@ -225,7 +348,6 @@ function startVirtualFollow() {
       const now = Date.now();
       const list = win.listWindows();
       const v = displays.virtualMonitor();
-      const mirrorPid = iconMirror.status().pid;
       const fg = win.getForegroundWindow();
       const recent = now - virtualFollow.lastInputAt <= 3500;
       const recentClick = now - virtualFollow.lastClickAt <= 2500;
@@ -249,7 +371,6 @@ function startVirtualFollow() {
         if (!candidate) continue;
         if (!v) continue;
         if (!w.title || w.area < 120 * 80) continue;
-        if (mirrorPid && w.pid === mirrorPid) continue;
         if (FOLLOW_SHELL_CLASS_RE.test(w.class || '')) continue;
         const rect = monitorRectOf(v);
         const cx = w.left + w.width / 2;
@@ -385,11 +506,6 @@ function collectDesktopWindows() {
   const p = displays.physicalMonitor(monitors);
   const procNames = new Map();
   try { for (const pr of win.listProcesses()) procNames.set(pr.pid, pr.name || ''); } catch (_) { /* ignore */ }
-  let mirrorPids = new Set();
-  try {
-    const mp = iconMirror.status().pid;
-    if (mp) mirrorPids = win.descendantPids(mp);
-  } catch (_) { /* ignore */ }
   const monitorOf = (w) => {
     const cx = w.left + w.width / 2;
     const cy = w.top + w.height / 2;
@@ -408,7 +524,7 @@ function collectDesktopWindows() {
   const out = [];
   for (const w of win.listWindows()) {
     if (!w || !w.hwnd || !w.title) continue;
-    if (w.pid === process.pid || mirrorPids.has(w.pid)) continue;
+    if (w.pid === process.pid) continue;
     if (WIN_SKIP_CLASS_RE.test(w.class || '')) continue;
     if (w.left <= -30000 || w.top <= -30000) continue; // 最小化窗口不列出
     if (w.area < 100 * 60) continue;
@@ -539,31 +655,61 @@ function primaryMonitorRect() {
   return rect;
 }
 
+/** 远程控制·虚拟桌面设置（玩家端设置页）：iconsToVirtual=是否把物理桌面图标移到虚拟屏显示 */
+function desktopPublicSettings() {
+  const d = (config && config.desktop) || {};
+  return { iconsToVirtual: !!d.iconsToVirtual };
+}
+
+function desktopIconsToVirtual() {
+  return !!(config && config.desktop && config.desktop.iconsToVirtual);
+}
+
 /**
- * 控制电脑·虚拟桌面：物理屏保持主屏（真实桌面图标 / 任务栏 / 可正常操作），
- * 虚拟屏由应用层「桌面图标镜像层」补上桌面图标（Windows 只把真实图标画在主屏上），
- * 任务栏通过 MMTaskbarEnabled=1 在所有显示器显示。
+ * 控制电脑·虚拟桌面（进入时调用）：
+ *   - 默认（iconsToVirtual=false）：物理屏保持主屏，物理桌面图标 / 窗口 / 主屏位置都不动（若此前被游戏切成了虚拟屏
+ *     为主屏则先还给物理屏）；虚拟屏作为副屏通过 MMTaskbarEnabled=1 显示任务栏（可按任务栏上的文件资源管理器
+ *     图标打开窗口，新窗口会被 startVirtualFollow 拉到虚拟屏），Windows 只在主屏画桌面图标，副屏不显示桌面图标。
+ *   - 选项开启（iconsToVirtual=true）：把虚拟屏切成主屏，Windows 原生桌面图标（含快捷方式）随主屏显示到虚拟屏，
+ *     退出 / 断开时由 restorePhysicalDesktop() 把主屏还给物理屏。
  */
 function activateVirtualDesktop() {
   try {
     if (win.desktopIconsHidden()) win.setDesktopIconsVisible(true);
     win.setTaskbarOnAllDisplays(true);
-    const list = displays.listMonitors();
-    const v = displays.virtualMonitor(list);
-    if (v && v.primary) {
-      const r = displays.restorePhysicalPrimary();
-      if (r.ok) log.info('primary display restored to physical monitor for remote desktop (virtual desktop uses icon mirror)');
-      else log.warn('restore physical primary failed:', r.reason || ('code ' + r.code));
+    // 确保虚拟屏分辨率 / 缩放倍率与物理屏一致（MttVDD 重建后可能回到默认值）
+    try {
+      const mr = displays.ensureVirtualMatchesPhysical();
+      if (mr && (mr.resolutionChanged || mr.scaleChanged)) {
+        log.info(`virtual monitor matched to physical: ${mr.physical.width}x${mr.physical.height} scale ${mr.physical.scale || '?'}%`);
+      }
+    } catch (_) { /* ignore */ }
+    if (desktopIconsToVirtual()) {
+      const r = displays.ensureVirtualPrimary();
+      if (r.ok) {
+        desktopVirtualPrimary = !!r.changed;
+        if (r.changed) log.info(`primary display switched to virtual monitor (${r.monitor && r.monitor.device}) for remote desktop (desktop.iconsToVirtual=true)`);
+      } else {
+        desktopVirtualPrimary = false;
+        log.warn('switch primary to virtual monitor failed:', r.reason || ('code ' + r.code));
+      }
+    } else {
+      const list = displays.listMonitors();
+      const v = displays.virtualMonitor(list);
+      if (v && v.primary) {
+        const r = displays.restorePhysicalPrimary();
+        if (r.ok) log.info('primary display restored to physical monitor for remote desktop');
+        else log.warn('restore physical primary failed:', r.reason || ('code ' + r.code));
+      }
+      desktopVirtualPrimary = false;
     }
-    desktopVirtualPrimary = false;
     invalidateRectCache();
-    iconMirror.ensure();
   } catch (err) {
     log.warn('virtual desktop switch error:', err.message);
   }
 }
 
-/** 退出控制电脑·虚拟桌面：确保主屏在物理屏、镜像层正常运行 */
+/** 退出控制电脑·虚拟桌面：确保主屏在物理屏 */
 function restorePhysicalDesktop() {
   desktopVirtualPrimary = false;
   try {
@@ -576,7 +722,6 @@ function restorePhysicalDesktop() {
     }
     if (win.desktopIconsHidden()) win.setDesktopIconsVisible(true);
     invalidateRectCache();
-    iconMirror.ensure();
   } catch (err) {
     log.warn('restore physical primary error:', err.message);
   }
@@ -1089,7 +1234,7 @@ function adminState() {
     uac: { active: uacState.active, secureDesktop: uacState.secureDesktop, remote: uacState.remote },
     vhid: vhid.status(),
     audio: audio.status(),
-    audioSessions: sessionMuter.status(),
+    audioRoute: gameAudioRouter.status(),
     terminal: terminalPublicInfo(),
     wol: Object.assign({}, wol.publicInfo((config && config.wol) || {}), {
       interfaces: wol.listCandidates().map((x) => ({
@@ -1179,7 +1324,7 @@ async function handleRequest(req, res) {
     const localReq = isLocal(req);
     return json(res, 200, {
       ok: true,
-      name: '萤火云游戏',
+      name: '远程游戏',
       version: VERSION,
       // 本机访问（主机自己打开玩家端/客户端）不需要访问口令，直接进入
       authRequired: !localReq && !!String(config.accessKey || '').trim(),
@@ -1233,6 +1378,71 @@ async function handleRequest(req, res) {
     const patch = body.stream && typeof body.stream === 'object' ? body.stream : body;
     const changed = applyStreamUpdate(patch, 'player');
     return json(res, 200, { ok: true, changed, stream: publicStreamInfo() });
+  }
+  if (p === '/api/audio' && method === 'GET') {
+    if (!playerAllowed(req, url)) return json(res, 401, { error: '需要访问口令', code: 'auth' });
+    return json(res, 200, { ok: true, audio: audioPublicSettings() });
+  }
+  if (p === '/api/audio' && method === 'POST') {
+    if (!playerAllowed(req, url)) return json(res, 401, { error: '需要访问口令', code: 'auth' });
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+    const patch = body && body.audio && typeof body.audio === 'object' ? body.audio : (body || {});
+    const next = Object.assign({}, config.audio || {});
+    let changed = false;
+    for (const k of ['forwardGame', 'forwardDesktop']) {
+      if (!(k in patch)) continue;
+      const v = !(patch[k] === false || patch[k] === 0 || patch[k] === '0' || patch[k] === 'false');
+      if (v !== (next[k] !== false)) {
+        changed = true;
+      }
+      next[k] = v;
+    }
+    if (changed) {
+      config.audio = next;
+      util.saveJson(util.CONFIG_PATH, config);
+      audio.configure(config.audio);
+      log.info(`audio settings saved by player (${remoteIp(req)}): forwardGame=${next.forwardGame !== false} forwardDesktop=${next.forwardDesktop !== false}`);
+    }
+    // 即时应用：关闭开关会清理路由/停止采集，打开开关会按当前连接模式启动采集
+    try { audioTick('settings saved'); } catch (_) { /* ignore */ }
+    return json(res, 200, { ok: true, changed, audio: audioPublicSettings() });
+  }
+  // 远程控制·虚拟桌面设置（玩家端设置页：远程控制虚拟桌面时是否把物理桌面图标移到虚拟屏显示）
+  if (p === '/api/desktop' && method === 'GET') {
+    if (!playerAllowed(req, url)) return json(res, 401, { error: '需要访问口令', code: 'auth' });
+    return json(res, 200, { ok: true, desktop: desktopPublicSettings() });
+  }
+  if (p === '/api/desktop' && method === 'POST') {
+    if (!playerAllowed(req, url)) return json(res, 401, { error: '需要访问口令', code: 'auth' });
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+    const patch = body && body.desktop && typeof body.desktop === 'object' ? body.desktop : (body || {});
+    const next = Object.assign({ iconsToVirtual: false }, config.desktop || {});
+    let changed = false;
+    if ('iconsToVirtual' in patch) {
+      const v = !(patch.iconsToVirtual === false || patch.iconsToVirtual === 0 || patch.iconsToVirtual === '0' || patch.iconsToVirtual === 'false');
+      if (v !== !!next.iconsToVirtual) changed = true;
+      next.iconsToVirtual = v;
+    }
+    if (changed) {
+      config.desktop = next;
+      util.saveJson(util.CONFIG_PATH, config);
+      log.info(`desktop settings saved by player (${remoteIp(req)}): iconsToVirtual=${!!next.iconsToVirtual}`);
+      // 若当前正连着「远程控制·虚拟桌面」，立即按新设置切换 / 还原主屏
+      if (conn.ws && conn.ws.readyState === 1 && conn.mode === 'desktop' && conn.desktopTarget === 'virtual') {
+        try { activateVirtualDesktop(); } catch (_) { /* ignore */ }
+      }
+    }
+    return json(res, 200, { ok: true, changed, desktop: desktopPublicSettings() });
   }
 
   // ---------- 远程开机（Wake-on-LAN） ----------
@@ -1373,12 +1583,6 @@ async function handleRequest(req, res) {
     if (!pid || pid <= 4 || pid === process.pid) return json(res, 403, { error: '该进程受保护，不能结束' });
     const procName = String(item.process || '').toLowerCase();
     if (WIN_PROTECTED_PROCS.has(procName)) return json(res, 403, { error: `「${item.process}」是系统关键进程，不能结束` });
-    try {
-      const mirrorPid = iconMirror.status().pid;
-      if (mirrorPid && (pid === mirrorPid || win.descendantPids(mirrorPid).has(pid))) {
-        return json(res, 403, { error: '该进程属于系统组件，不能结束' });
-      }
-    } catch (_) { /* ignore */ }
     const errText = await new Promise((resolve) => {
       execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 8000 }, (err, _so, se) => {
         resolve(err ? (String(se || '').trim() || err.message || '未知错误') : '');
@@ -1867,26 +2071,30 @@ function onPlayerSocket(ws, req, url) {
     }
   }
 
+  const audioSrcNow = audioDesiredSource();
   const s = publicStreamInfo();
+  try { encoder.settings(); } catch (_) { /* 刷新 captureRectInfo，随后随 ready 下发给客户端 */ }
+  conn.lastCaptureKey = '';
   sendWsJson(ws, {
     type: 'ready',
     version: VERSION,
     mode: conn.mode,
     desktopTarget: conn.desktopTarget,
     displays: displaysInfo(),
-    stream: { ...s, audio: audio.isEnabled() },
+    stream: { ...s, audio: !!(audioSrcNow) },
+    capture: captureRectPublic(),
     active: activePublic(),
     uac: { active: uacState.active, secureDesktop: uacState.secureDesktop, remote: uacState.remote },
   });
   // 新连接强制重启编码器：保证第一帧就是 IDR，解码器无需等待关键帧
   conn.lastRestartAt = Date.now();
   encoder.restart();
-  // 主机声音转发：启动/复用采集进程，并把已就绪的 Opus 解码配置发给客户端
-  if (audio.isEnabled()) {
+  // 主机声音转发：把已就绪的 Opus 解码配置发给客户端，并按当前连接模式 + 两个开关同步采集与路由
+  if (audioSrcNow) {
     const acfg = audio.publicConfig();
     if (acfg) sendWsJson(ws, { type: 'audio', enabled: true, ...acfg });
-    audio.startCapture();
   }
+  audioTick('player connected');
 
   // 输入处理：控制流 JSON 消息与 WebTransport 数据报（不可靠鼠标移动）共用同一套逻辑
   const handleInput = (msg) => {
@@ -1898,6 +2106,13 @@ function onPlayerSocket(ws, req, url) {
       const opts = { desktop: conn.mode === 'desktop' || uacState.active };
       if (conn.mode === 'desktop') opts.desktopRect = desktopTargetRect(conn.desktopTarget || 'physical');
       else if (uacState.active) opts.desktopRect = primaryMonitorRect();
+      else {
+        // 游戏模式：输入映射到「实际采集进画面的那块窗口矩形」（与客户端触控换算用的同一块），
+        // 而不是窗口完整的客户区——否则窗口被显示器裁剪时画面与点击位置会错开。
+        const cap = captureRectInfo;
+        const entryNow = runtime && runtime.active;
+        if (cap && cap.kind === 'window' && entryNow && cap.hwnd === entryNow.hwnd) opts.gameRect = cap.rect;
+      }
       if (conn.mode === 'desktop' && conn.desktopTarget === 'virtual') {
         const now = Date.now();
         virtualFollow.lastInputAt = now;
@@ -1994,9 +2209,9 @@ function onPlayerSocket(ws, req, url) {
     encoder.stop();
     try { vhid.vhid.releaseAll(); } catch (_) { /* ignore */ }
     try { runtime.resetInput(); } catch (_) { /* ignore */ }
-    // 玩家断开：停止声音采集（恢复主机静音）并恢复被静音的非游戏音频会话
-    try { audio.stopCapture(); } catch (_) { /* ignore */ }
-    try { sessionMuter.restoreAll(); } catch (_) { /* ignore */ }
+    // 玩家断开：停止声音采集，清除游戏声音路由并尝试把游戏迁回主机默认输出
+    try { gameAudioRouter.cleanupRouting('player disconnected'); } catch (_) { /* ignore */ }
+    try { audioTick('player disconnected'); } catch (_) { /* ignore */ }
     stopVirtualFollow();
     if (wasDesktopVirtual) restorePhysicalDesktop();
     // 会话结束汇总：输入链路诊断（平均/最大处理耗时、数据报占比、聚焦尝试、关键帧请求）
@@ -2164,14 +2379,22 @@ function main() {
     log.warn('uac init failed:', err.message);
   }
 
+  // captureRectInfo / captureRectPublic 定义在模块顶层（见文件上方“状态”区）
   function buildEncoderSettings() {
     const out = { ...config.stream, mode: 'game' };
+    const setCap = (kind, hwnd, rect) => {
+      captureRectInfo = rect ? {
+        kind, hwnd: hwnd || 0,
+        rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      } : null;
+    };
     // UAC 授权弹窗（consent.exe）出现时：临时切主屏整屏采集，让手机看到弹窗；
     // 弹窗关闭后自动切回游戏窗口客户区采集。
     if (uacState.active) {
       out.mode = 'desktop';
       out.desktopTarget = 'primary';
       out.desktopRect = primaryMonitorRect();
+      setCap('desktop', 0, out.desktopRect);
       return out;
     }
     // 控制电脑模式：采集所选桌面（物理桌面 / 虚拟桌面）整屏
@@ -2179,9 +2402,11 @@ function main() {
       out.mode = 'desktop';
       out.desktopTarget = conn.desktopTarget || 'physical';
       out.desktopRect = desktopTargetRect(out.desktopTarget);
+      setCap('desktop', 0, out.desktopRect);
       return out;
     }
     // 游戏模式：只采集游戏窗口客户区；找不到窗口就暂停出流，绝不退回整屏
+    setCap(null, 0, null);
     try {
       const entry = runtime && runtime.active;
       if (!entry) return out;
@@ -2211,6 +2436,7 @@ function main() {
           if (right - left >= 64 && bottom - top >= 64) {
             out.windowRect = { left, top, width: right - left, height: bottom - top };
             out.windowTitle = win.getWindowTitle(hwnd) || '';
+            setCap('window', hwnd, out.windowRect);
           }
         }
       }
@@ -2295,12 +2521,36 @@ function main() {
 
   runtime = new GameRuntime((running, game) => {
     broadcast({ type: 'game', running: !!running, id: game && game.id, name: game && game.name });
+    try { audioTick('game change'); } catch (_) { /* ignore */ }
   });
 
   // 主机声音转发：配置到达 → 通知客户端解码参数；Opus 包到达 → 转发给当前玩家
   audio.configure(config.audio || {});
-  audio.cleanupStaleMute();
   if (audio.isEnabled()) audio.killStaleCaptureProcesses();
+  gameAudioRouter.configure({ enabled: audio.isEnabled(), forwardGame: (audio.hub.cfg || {}).forwardGame !== false });
+  try { if (audio.isEnabled() && audio.isVirtualCable()) gameAudioRouter.setCable(audio.getCable()); } catch (_) { /* ignore */ }
+  // 清理上次异常退出残留的虚拟声卡路由规则 / 预写策略 / 内存缓存（按状态文件恢复快照）
+  try { gameAudioRouter.cleanupStale(); } catch (_) { /* ignore */ }
+  // 游戏启动 / 接管 / 停止时维护声音路由：启动前预写策略，退出/停止时清理并迁回主机默认输出
+  runtime.setAudioHooks({
+    prepare: (game, exe) => {
+      if (!audioRoutingAllowed()) return;
+      try {
+        gameAudioRouter.setCable(audio.getCable());
+        gameAudioRouter.prepareLaunch(game, exe);
+      } catch (err) { log.warn('audio prepare hook error:', (err && err.message) || err); }
+    },
+    started: (game, pid) => {
+      try {
+        if (audio.isVirtualCable()) gameAudioRouter.setCable(audio.getCable());
+        gameAudioRouter.onGameStart(game, pid);
+        audioTick('game started');
+      } catch (err) { log.warn('audio started hook error:', (err && err.message) || err); }
+    },
+    stopped: (game, reason) => {
+      try { gameAudioRouter.onGameStop(reason || 'game stopped'); } catch (err) { log.warn('audio stopped hook error:', (err && err.message) || err); }
+    },
+  });
   audio.setHandlers({
     onConfig: (cfg) => {
       broadcast({
@@ -2343,49 +2593,12 @@ function main() {
     },
   });
 
-  // 游戏模式「只转发游戏声音」：每秒检查一次音频会话，把非游戏进程树的会话静音；
-  // 桌面模式 / 无玩家连接 / 功能关闭时恢复全部被我们静音过的会话。
+  // 声音转发 / 游戏声音路由：每秒同步一次
+  //   远程游戏 + 转发游戏声音 + 虚拟声卡：游戏进程树路由到 CABLE Input，采集 CABLE Output，主机不静音；
+  //   远程控制 + 转发远程控制声音：不静音的 loopback 采集系统默认输出；
+  //   其它情况（断开 / 切模式 / 关开关 / 功能关闭）：停止采集并清理路由、把游戏迁回主机默认输出。
   setInterval(() => {
-    try {
-      if (!audio.isEnabled() || !audio.hub.cfg.gameOnly) return;
-      if (!conn.ws || conn.ws.readyState !== 1) {
-        if (sessionMuter.mutedIds.size) sessionMuter.restoreAll();
-        return;
-      }
-      if (conn.mode !== 'game') {
-        if (sessionMuter.mutedIds.size) sessionMuter.restoreAll();
-        return;
-      }
-      const allowed = new Set();
-      // 音频采集进程自身（Electron audiocap）绝不能静音：它的会话被 SetMute 后 loopback 采集会直接变成静音，
-      // 导致「只传游戏声音」时反而什么声音都采不到（实测结论）。
-      try {
-        const capPid = audio.status().pid;
-        if (capPid) {
-          allowed.add(capPid);
-          for (const p of win.descendantPids(capPid)) allowed.add(p);
-        }
-      } catch (_) { /* ignore */ }
-      const entry = runtime && runtime.active;
-      if (entry) {
-        try {
-          if (entry.pid) {
-            allowed.add(entry.pid);
-            for (const p of win.descendantPids(entry.pid)) allowed.add(p);
-          }
-        } catch (_) { /* ignore */ }
-        try {
-          if (entry.hwnd) {
-            const wp = win.windowPid(entry.hwnd);
-            if (wp) {
-              allowed.add(wp);
-              for (const p of win.descendantPids(wp)) allowed.add(p);
-            }
-          }
-        } catch (_) { /* ignore */ }
-      }
-      sessionMuter.setAllowed(allowed);
-    } catch (_) { /* ignore */ }
+    try { audioTick('tick'); } catch (_) { /* ignore */ }
   }, 1000).unref();
 
   // 启动时清理上次可能残留的虚拟主屏 / 隐藏图标 / 副屏任务栏设置，保证物理桌面正常
@@ -2396,9 +2609,15 @@ function main() {
     if (v0 && v0.primary) displays.restorePhysicalPrimary();
     if (win.desktopIconsHidden()) win.setDesktopIconsVisible(true);
   } catch (_) { /* ignore */ }
-  // 虚拟屏桌面图标镜像层（虚拟屏是副屏时显示图标；虚拟屏是主屏时自动隐藏）
-  iconMirror.ensure();
-  setInterval(() => { try { iconMirror.ensure(); } catch (_) { /* ignore */ } }, 4000).unref();
+  // 虚拟屏与物理屏保持一致（同分辨率、同缩放倍率；MttVDD 重建显示器后可能回到默认 200% 缩放）
+  try {
+    const vr = displays.ensureVirtualMatchesPhysical();
+    if (vr && (vr.resolutionChanged || vr.scaleChanged)) {
+      log.info(`virtual monitor matched to physical: ${vr.physical.width}x${vr.physical.height} scale ${vr.physical.scale || '?'}% (resolutionChanged=${vr.resolutionChanged} scaleChanged=${vr.scaleChanged})`);
+    } else if (vr && !vr.ok) {
+      log.warn('match virtual monitor to physical failed:', vr.reason || (vr.errors || []).join('; '));
+    }
+  } catch (_) { /* ignore */ }
   // 每 4 秒刷新一次主机正在运行的游戏（进程扫描）：手动启动的游戏也能在玩家端显示「运行中」
   setInterval(() => {
     try {
@@ -2481,6 +2700,14 @@ function main() {
     try {
       if (!conn.ws || conn.ws.readyState !== 1) return; // 无玩家在连时不折腾
       const s = encoder.settings();
+      // 采集源矩形变化（窗口尺寸/位置/模式切换）时把新的采集矩形发给客户端：客户端据此换算触控坐标，
+      // 视频帧内补黑边的情况下也能点哪打哪。
+      const cap = captureRectPublic();
+      const capKey = cap ? `${cap.kind}:${cap.left},${cap.top},${cap.width}x${cap.height}` : '';
+      if (capKey !== conn.lastCaptureKey) {
+        conn.lastCaptureKey = capKey;
+        sendWsJson(conn.ws, { type: 'capture', capture: cap });
+      }
       const sig = makeSig(s);
       if (sig === encoder.currentCaptureSig) return;
       const entry = runtime && runtime.active;
@@ -2596,7 +2823,7 @@ function main() {
 
   server.once('error', async (err) => {
     if (err.code === 'EADDRINUSE') {
-      console.log(`端口 ${config.port} 已被占用：萤火云游戏服务端已经在运行。`);
+      console.log(`端口 ${config.port} 已被占用：远程游戏服务端已经在运行。`);
       if (argOpenAdmin) openBrowser(adminUrl);
       process.exit(0);
     }
@@ -2608,7 +2835,7 @@ function main() {
     httpReady = true;
     const addrs = addresses();
     console.log('\n================================================================');
-    console.log(`   萤火云游戏 · 主机端服务  v${VERSION} (Node ${process.version})`);
+    console.log(`   远程游戏 · 主机端服务  v${VERSION} (Node ${process.version})`);
     console.log('----------------------------------------------------------------');
     console.log(`   玩家轻端    : ${pUrl}`);
     console.log(`   服务端控制台: ${adminUrl}   （仅本机可访问）`);
@@ -2633,8 +2860,7 @@ function main() {
     try { encoder.stop(); } catch (_) { /* ignore */ }
     try { if (wtServer) wtServer.stop(); } catch (_) { /* ignore */ }
     try { vhid.close(); } catch (_) { /* ignore */ }
-    try { iconMirror.stop(); } catch (_) { /* ignore */ }
-    try { sessionMuter.restoreAll(); } catch (_) { /* ignore */ }
+    try { gameAudioRouter.clearAll('server shutdown'); } catch (_) { /* ignore */ }
     try { audio.forceStopSync(); } catch (_) { /* ignore */ }
     try { if (directHttpsServer) directHttpsServer.close(); } catch (_) { /* ignore */ }
     try { server.close(); } catch (_) { /* ignore */ }
@@ -2645,8 +2871,7 @@ function main() {
   process.on('exit', () => {
     try { encoder.stop(); } catch (_) { /* ignore */ }
     try { vhid.close(); } catch (_) { /* ignore */ }
-    try { iconMirror.stop(); } catch (_) { /* ignore */ }
-    try { sessionMuter.restoreAll(); } catch (_) { /* ignore */ }
+    try { gameAudioRouter.clearAll('server exit'); } catch (_) { /* ignore */ }
     try { audio.forceStopSync(); } catch (_) { /* ignore */ }
   });
 }

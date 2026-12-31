@@ -3,7 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-  <meta name="theme-color" content="#070b16">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="color-scheme" content="dark light">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <title>FIREFLY · 玩家轻端</title>
@@ -106,7 +108,7 @@
             <span class="desktop-kicker">SETTINGS</span>
             <h2>设置</h2>
           </div>
-          <span class="set-head-hint">连接方式、传输画质、命令指示符与远程开机</span>
+          <span class="set-head-hint">连接方式、传输画质、声音转发、命令指示符与远程开机</span>
         </div>
 
         <div class="set-panel">
@@ -114,23 +116,53 @@
             <div class="set-card-head">
               <div>
                 <h3>连接方式</h3>
-                <p class="set-card-sub">选择玩家端连接主机的线路；切换后会按新线路重新连接。同一 Wi-Fi 下推荐「内网直连」，外网用「Tailscale」。</p>
+                <p class="set-card-sub">选择玩家端连接主机的线路；切换后会按新线路重新连接。同一 Wi-Fi 可用内网连接，外网可用 Tailscale 或公网连接。</p>
               </div>
               <span class="set-pill" id="homeConnModeHint">自动选择线路</span>
             </div>
-            <div class="keymode-grid" id="homeConnModeOpts" role="radiogroup" aria-label="连接方式">
+            <div class="keymode-grid conn-grid" id="homeConnModeOpts" role="radiogroup" aria-label="连接方式">
               <button class="keymode-card" data-cmode="auto" type="button">
                 <span class="keymode-name">自动</span>
-                <span class="keymode-desc">同一内网时优先直连，否则走 Tailscale</span>
+                <span class="keymode-desc">自动选择可用线路</span>
               </button>
               <button class="keymode-card" data-cmode="lan" type="button">
-                <span class="keymode-name">内网直连</span>
-                <span class="keymode-desc">同一 Wi-Fi 下局域网直连主机，不经过 Tailscale</span>
+                <span class="keymode-name">内网连接</span>
+                <span class="keymode-desc">同一 Wi-Fi 下局域网直连</span>
               </button>
               <button class="keymode-card" data-cmode="ts" type="button">
-                <span class="keymode-name">Tailscale</span>
-                <span class="keymode-desc">始终通过 Tailscale 组网连接</span>
+                <span class="keymode-name">Tailscale 连接</span>
+                <span class="keymode-desc">填写 Tailscale IP 连接</span>
               </button>
+              <button class="keymode-card" data-cmode="pub" type="button">
+                <span class="keymode-name">公网连接</span>
+                <span class="keymode-desc">通过公网 IP 或域名连接</span>
+              </button>
+            </div>
+            <div class="conn-detail" data-conn-detail hidden>
+              <div class="conn-pane" data-pane="lan" hidden>
+                <div class="conn-row">
+                  <button class="btn ghost sm" type="button" data-conn-discover>查找服务器</button>
+                  <span class="conn-tip" data-conn-tip>搜索同一内网中的服务器</span>
+                </div>
+                <div class="conn-servers" data-conn-servers hidden></div>
+                <button class="btn primary sm conn-connect" type="button" data-conn-connect disabled>连接</button>
+              </div>
+              <div class="conn-pane" data-pane="ts" hidden>
+                <label class="conn-field">
+                  <span>Tailscale IP 地址</span>
+                  <input type="text" data-conn-input="ts" placeholder="例如 100.64.0.1" autocomplete="off" spellcheck="false">
+                </label>
+                <div class="conn-tip" data-conn-msg hidden></div>
+                <button class="btn primary sm" type="button" data-conn-save="ts">保存并连接</button>
+              </div>
+              <div class="conn-pane" data-pane="pub" hidden>
+                <label class="conn-field">
+                  <span>公网 IP 或域名</span>
+                  <input type="text" data-conn-input="pub" placeholder="例如 example.com 或 1.2.3.4" autocomplete="off" spellcheck="false">
+                </label>
+                <div class="conn-tip" data-conn-msg hidden></div>
+                <button class="btn primary sm" type="button" data-conn-save="pub">保存并连接</button>
+              </div>
             </div>
           </div>
 
@@ -158,6 +190,53 @@
               <button class="btn ghost sm" id="streamRefresh" type="button">重新读取主机设置</button>
               <button class="btn primary sm" id="streamApply" type="button">保存设置</button>
             </div>
+          </div>
+
+          <div class="set-card">
+            <div class="set-card-head">
+              <div>
+                <h3>声音转发</h3>
+                <p class="set-card-sub">远程游戏时只把游戏声音转发给手机，主机不播放游戏声音、其它软件照常出声；远程控制时转发主机全部声音，主机照常出声。修改后立即生效。</p>
+              </div>
+              <span class="set-pill" id="audioModePill">读取中…</span>
+            </div>
+            <div class="audio-opts">
+              <label class="audio-opt">
+                <input type="checkbox" id="audioForwardGame" class="audio-check" autocomplete="off">
+                <span class="audio-opt-text">是否转发游戏声音（只对远程游戏生效）</span>
+                <span class="audio-switch" aria-hidden="true"><i></i></span>
+              </label>
+              <label class="audio-opt">
+                <input type="checkbox" id="audioForwardDesktop" class="audio-check" autocomplete="off">
+                <span class="audio-opt-text">是否转发远程控制声音（只对远程控制生效）</span>
+                <span class="audio-switch" aria-hidden="true"><i></i></span>
+              </label>
+            </div>
+            <div class="set-actions">
+              <button class="btn ghost sm" id="audioRefresh" type="button">重新读取主机设置</button>
+            </div>
+            <div class="set-inline-note" id="audioHint">正在读取主机声音转发设置…</div>
+          </div>
+
+          <div class="set-card">
+            <div class="set-card-head">
+              <div>
+                <h3>虚拟桌面</h3>
+                <p class="set-card-sub">远程控制「虚拟桌面」期间，是否把物理桌面的图标（含快捷方式）移到虚拟屏显示。关闭：物理屏保持主屏，物理桌面图标和窗口完全不动，虚拟屏只显示壁纸和任务栏；开启：把虚拟屏临时切换为主屏，由 Windows 原生在虚拟屏绘制桌面图标和任务栏，退出或断开后自动恢复。修改后立即生效。</p>
+              </div>
+              <span class="set-pill" id="vdPill">读取中…</span>
+            </div>
+            <div class="audio-opts">
+              <label class="audio-opt">
+                <input type="checkbox" id="desktopIconsToVirtual" class="audio-check" autocomplete="off">
+                <span class="audio-opt-text">远程控制虚拟桌面期间，把物理桌面图标移到虚拟屏显示</span>
+                <span class="audio-switch" aria-hidden="true"><i></i></span>
+              </label>
+            </div>
+            <div class="set-actions">
+              <button class="btn ghost sm" id="desktopRefresh" type="button">重新读取主机设置</button>
+            </div>
+            <div class="set-inline-note" id="desktopHint">正在读取主机虚拟桌面设置…</div>
           </div>
 
           <div class="set-card">
@@ -360,19 +439,49 @@
 
         <div class="setting-group">
           <div class="setting-label"><span>连接方式</span><span class="setting-hint" id="connModeHint">自动选择线路</span></div>
-          <div class="keymode-grid" id="connModeOpts">
+          <div class="keymode-grid conn-grid" id="connModeOpts">
             <button class="keymode-card active" data-cmode="auto" type="button">
               <span class="keymode-name">自动</span>
-              <span class="keymode-desc">同一内网时优先直连，否则走 Tailscale</span>
+              <span class="keymode-desc">自动选择可用线路</span>
             </button>
             <button class="keymode-card" data-cmode="lan" type="button">
-              <span class="keymode-name">内网直连</span>
-              <span class="keymode-desc">同一 Wi-Fi 下局域网直连主机，不经过 Tailscale</span>
+              <span class="keymode-name">内网连接</span>
+              <span class="keymode-desc">同一 Wi-Fi 下局域网直连</span>
             </button>
             <button class="keymode-card" data-cmode="ts" type="button">
-              <span class="keymode-name">Tailscale</span>
-              <span class="keymode-desc">始终通过 Tailscale 组网连接</span>
+              <span class="keymode-name">Tailscale 连接</span>
+              <span class="keymode-desc">填写 Tailscale IP 连接</span>
             </button>
+            <button class="keymode-card" data-cmode="pub" type="button">
+              <span class="keymode-name">公网连接</span>
+              <span class="keymode-desc">通过公网 IP 或域名连接</span>
+            </button>
+          </div>
+          <div class="conn-detail" data-conn-detail hidden>
+            <div class="conn-pane" data-pane="lan" hidden>
+              <div class="conn-row">
+                <button class="btn ghost sm" type="button" data-conn-discover>查找服务器</button>
+                <span class="conn-tip" data-conn-tip>搜索同一内网中的服务器</span>
+              </div>
+              <div class="conn-servers" data-conn-servers hidden></div>
+              <button class="btn primary sm conn-connect" type="button" data-conn-connect disabled>连接</button>
+            </div>
+            <div class="conn-pane" data-pane="ts" hidden>
+              <label class="conn-field">
+                <span>Tailscale IP 地址</span>
+                <input type="text" data-conn-input="ts" placeholder="例如 100.64.0.1" autocomplete="off" spellcheck="false">
+              </label>
+              <div class="conn-tip" data-conn-msg hidden></div>
+              <button class="btn primary sm" type="button" data-conn-save="ts">保存并连接</button>
+            </div>
+            <div class="conn-pane" data-pane="pub" hidden>
+              <label class="conn-field">
+                <span>公网 IP 或域名</span>
+                <input type="text" data-conn-input="pub" placeholder="例如 example.com 或 1.2.3.4" autocomplete="off" spellcheck="false">
+              </label>
+              <div class="conn-tip" data-conn-msg hidden></div>
+              <button class="btn primary sm" type="button" data-conn-save="pub">保存并连接</button>
+            </div>
           </div>
         </div>
 
@@ -563,3 +672,4 @@
   <script src="/static/app.js"></script>
 </body>
 </html>
+
