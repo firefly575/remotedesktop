@@ -1,7 +1,6 @@
 package com.firefly.cloudplay;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.Context;
 import android.content.Intent;
@@ -55,10 +54,24 @@ import java.net.InetAddress;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.net.URL;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Enumeration;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import javax.net.ssl.HostnameVerifier;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSession;
+import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 
 /**
  * FIREFLY 云游戏 · 手机端（Android WebView 壳）
@@ -69,6 +82,9 @@ public class MainActivity extends Activity {
     private static final String DEFAULT_URL = "https://127.0.0.1:9443/";
     private static final String PREFS = "firefly";
     private static final String KEY_SERVER_URL = "server_url";
+    private static final String KEY_CONN_MODE = "conn_mode";
+    private static final String KEY_TS_URL = "ts_url";
+    private static final String KEY_PUB_URL = "pub_url";
     private static final String KEY_WOL_MAC = "wol_mac";
     private static final String KEY_WOL_BROADCAST = "wol_broadcast";
     private static final String KEY_WOL_PORT = "wol_port";
@@ -78,6 +94,11 @@ public class MainActivity extends Activity {
 
     private SharedPreferences prefs;
     private volatile String currentUrl = "";
+    private String lastErrorDesc = "";
+    private boolean setupPageOpen = false;
+    private volatile boolean lanScanRunning = false;
+    private volatile boolean autoConnectRunning = false;
+    private static volatile SSLSocketFactory tlsAllSocketFactory;
 
     private WebView webView;
     private FrameLayout root;
@@ -158,7 +179,7 @@ public class MainActivity extends Activity {
                         wakeHostFromErrorPage();
                         return true;
                     }
-                    showSetupDialog();
+                    showSetupPage();
                     return true;
                 }
                 if ("http".equals(scheme) || "https".equals(scheme)) return false;
@@ -188,7 +209,10 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
-                if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) currentUrl = url;
+                if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    currentUrl = url;
+                    setupPageOpen = false;
+                }
             }
 
             @Override
@@ -282,9 +306,9 @@ public class MainActivity extends Activity {
         }
         if (url == null || url.isEmpty()) url = DEFAULT_URL;
         if (isSetupPlaceholder(url)) {
-            // 首次安装（还没有保存过主机地址）：直接弹框让用户填主机地址
+            // 首次安装（还没有保存过主机地址）：直接显示连接方式设置页让用户选择连接线路
             currentUrl = url;
-            showSetupDialog();
+            showSetupPage();
         } else {
             loadServerUrl(url);
         }
@@ -382,31 +406,225 @@ public class MainActivity extends Activity {
     private void loadServerUrl(String raw) {
         String url = normalizeServerUrl(raw);
         if (url.isEmpty()) return;
+        setupPageOpen = false;
         currentUrl = url;
         try { prefs.edit().putString(KEY_SERVER_URL, url).apply(); } catch (Exception ignored) { }
         if (webView != null) webView.loadUrl(url);
     }
 
-    private void showSetupDialog() {
-        final EditText input = new EditText(this);
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        input.setHint("https://192.168.x.x:9443/ 或 https://xxx.ts.net/");
-        String cur = "";
-        try { cur = prefs == null ? "" : prefs.getString(KEY_SERVER_URL, ""); } catch (Exception ignored) { }
-        if (cur.isEmpty() && !isSetupPlaceholder(currentUrl)) cur = currentUrl;
-        input.setText(cur);
-        new AlertDialog.Builder(this)
-                .setTitle("设置主机地址")
-                .setMessage("填写主机端地址：同一 Wi-Fi 填内网地址 https://192.168.x.x:9443/；Tailscale 填 https://100.x.y.z:9443/ 或 https://xxx.ts.net/；公网填 https://域名或IP:9443/")
-                .setView(input)
-                .setPositiveButton("保存并连接", (d, w) -> {
-                    String u = normalizeServerUrl(input.getText() == null ? "" : input.getText().toString());
-                    if (u.isEmpty()) { showSetupDialog(); return; }
-                    loadServerUrl(u);
-                })
-                .setNegativeButton("取消", null)
-                .setCancelable(true)
-                .show();
+    private String buildSetupPageHtml() {
+        try {
+            InputStream in = getResources().openRawResource(R.raw.setup_page);
+            BufferedReader br = new BufferedReader(new InputStreamReader(in, "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line).append('\n');
+            br.close();
+            return sb.toString();
+        } catch (Throwable e) {
+            return "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                    + "<meta name='color-scheme' content='dark light'></head>"
+                    + "<body style='background:#000;color:#eee;font-family:sans-serif;padding:24px'>加载连接设置失败，请返回重试</body></html>";
+        }
+    }
+
+    /** 「无法连接主机」页的「修改主机地址」以及首次启动：使用与设置页「连接方式」相同的卡片式界面 */
+    private void showSetupPage() {
+        setupPageOpen = true;
+        if (webView != null) {
+            webView.loadDataWithBaseURL(null, buildSetupPageHtml(), "text/html", "utf-8", null);
+        }
+    }
+
+    private String persistConnState(String rawUrl, String mode, String tsAddr, String pubAddr) {
+        try {
+            String url = normalizeServerUrl(rawUrl);
+            if (url.isEmpty()) return "";
+            if (prefs == null) prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            SharedPreferences.Editor ed = prefs.edit();
+            ed.putString(KEY_SERVER_URL, url);
+            if (mode != null && (mode.equals("auto") || mode.equals("lan") || mode.equals("ts") || mode.equals("pub"))) {
+                ed.putString(KEY_CONN_MODE, mode);
+            }
+            if (tsAddr != null && !tsAddr.trim().isEmpty()) {
+                String ts = normalizeServerUrl(tsAddr);
+                if (!ts.isEmpty()) ed.putString(KEY_TS_URL, ts);
+            }
+            if (pubAddr != null && !pubAddr.trim().isEmpty()) {
+                String pub = normalizeServerUrl(pubAddr);
+                if (!pub.isEmpty()) ed.putString(KEY_PUB_URL, pub);
+            }
+            ed.apply();
+            return url;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private void evalSetupJs(final String script) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (webView != null && setupPageOpen) {
+                    try { webView.evaluateJavascript(script, null); } catch (Throwable ignored) { }
+                }
+            }
+        });
+    }
+
+    private static synchronized SSLSocketFactory trustAllSocketFactory() throws Exception {
+        if (tlsAllSocketFactory == null) {
+            SSLContext sc = SSLContext.getInstance("TLS");
+            sc.init(null, new TrustManager[]{ new X509TrustManager() {
+                @Override public void checkClientTrusted(X509Certificate[] chain, String authType) { }
+                @Override public void checkServerTrusted(X509Certificate[] chain, String authType) { }
+                @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+            } }, new java.security.SecureRandom());
+            tlsAllSocketFactory = sc.getSocketFactory();
+        }
+        return tlsAllSocketFactory;
+    }
+
+    /** 探测已保存的服务端地址（/api/ping）是否可达 */
+    private static boolean probeServerUrl(String base, int timeoutMs) {
+        HttpURLConnection conn = null;
+        try {
+            URL target = new URL(new URL(base), "api/ping");
+            conn = (HttpURLConnection) target.openConnection();
+            if (conn instanceof HttpsURLConnection) {
+                HttpsURLConnection hc = (HttpsURLConnection) conn;
+                hc.setSSLSocketFactory(trustAllSocketFactory());
+                hc.setHostnameVerifier(new HostnameVerifier() {
+                    @Override public boolean verify(String hostname, SSLSession session) { return true; }
+                });
+            }
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestMethod("GET");
+            int code = conn.getResponseCode();
+            return code >= 200 && code < 400;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (conn != null) { try { conn.disconnect(); } catch (Throwable ignored) { } }
+        }
+    }
+
+    /** 探测同一内网某 IP 的远程游戏服务端（自签 HTTPS 9443 /api/ping） */
+    private static boolean probeLanHost(String ip, int timeoutMs) {
+        HttpsURLConnection conn = null;
+        try {
+            URL target = new URL("https://" + ip + ":9443/api/ping");
+            conn = (HttpsURLConnection) target.openConnection();
+            conn.setSSLSocketFactory(trustAllSocketFactory());
+            conn.setHostnameVerifier(new HostnameVerifier() {
+                @Override public boolean verify(String hostname, SSLSession session) { return true; }
+            });
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestMethod("GET");
+            if (conn.getResponseCode() != 200) return false;
+            StringBuilder body = new StringBuilder();
+            try (InputStream in = conn.getInputStream()) {
+                byte[] buf = new byte[2048];
+                int n;
+                int total = 0;
+                while (total < 4096 && (n = in.read(buf)) > 0) {
+                    body.append(new String(buf, 0, n, java.nio.charset.StandardCharsets.UTF_8));
+                    total += n;
+                }
+            }
+            String s = body.toString();
+            return s.contains("\"lanUrls\"") || s.contains("\"directHttpsPort\"") || s.contains("\"viaTailnet\"") || s.contains("\"httpsUrl\"");
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (conn != null) { try { conn.disconnect(); } catch (Throwable ignored) { } }
+        }
+    }
+
+    private static boolean isLanPrivateIp(String ip) {
+        if (!isValidIpv4(ip)) return false;
+        String[] p = ip.split("\\.");
+        try {
+            int a = Integer.parseInt(p[0]);
+            int b = Integer.parseInt(p[1]);
+            if (a == 127 || a == 0 || a == 169) return false;
+            if (a == 100 && b >= 64 && b <= 127) return false; // Tailscale 网段不按内网扫描
+            return (a == 192 && b == 168) || a == 10 || (a == 172 && b >= 16 && b <= 31);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 扫描本机所在局域网（常见 /24）的 9443 端口，查找正在运行的远程游戏服务端 */
+    private void startLanScan() {
+        if (lanScanRunning) return;
+        lanScanRunning = true;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                JSONObject out = new JSONObject();
+                ExecutorService pool = null;
+                try {
+                    LinkedHashSet<String> cands = new LinkedHashSet<String>();
+                    List<String[]> locals = localIpv4List(MainActivity.this);
+                    for (String[] l : locals) {
+                        String ip = l[0];
+                        if (!isLanPrivateIp(ip)) continue;
+                        int idx = ip.lastIndexOf('.');
+                        if (idx <= 0) continue;
+                        String prefix = ip.substring(0, idx + 1);
+                        for (int i = 1; i <= 254; i++) {
+                            String cand = prefix + i;
+                            if (!cand.equals(ip)) cands.add(cand);
+                        }
+                        if (cands.size() >= 508) break; // 最多扫描两个 /24 网段
+                    }
+                    JSONArray servers = new JSONArray();
+                    if (!cands.isEmpty()) {
+                        pool = Executors.newFixedThreadPool(32);
+                        List<Future<String>> futures = new ArrayList<Future<String>>();
+                        for (final String cand : cands) {
+                            futures.add(pool.submit(new Callable<String>() {
+                                @Override public String call() {
+                                    return probeLanHost(cand, 420) ? cand : null;
+                                }
+                            }));
+                        }
+                        pool.shutdown();
+                        try { pool.awaitTermination(10, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+                        if (!pool.isTerminated()) pool.shutdownNow();
+                        for (Future<String> f : futures) {
+                            try {
+                                if (f.isDone() && !f.isCancelled()) {
+                                    String ip = f.get();
+                                    if (ip != null) {
+                                        JSONObject sv = new JSONObject();
+                                        String url = "https://" + ip + ":9443/";
+                                        sv.put("url", url);
+                                        sv.put("host", ip + ":9443");
+                                        servers.put(sv);
+                                    }
+                                }
+                            } catch (Throwable ignored) { }
+                        }
+                    }
+                    out.put("ok", true);
+                    out.put("servers", servers);
+                } catch (Throwable e) {
+                    try {
+                        out.put("ok", false);
+                        out.put("error", e.getMessage() == null ? "搜索失败" : e.getMessage());
+                        out.put("servers", new JSONArray());
+                    } catch (Throwable ignored) { }
+                } finally {
+                    if (pool != null) { try { pool.shutdownNow(); } catch (Throwable ignored) { } }
+                    lanScanRunning = false;
+                }
+                evalSetupJs("window.__fireflyLanResult && window.__fireflyLanResult(" + JSONObject.quote(out.toString()) + ")");
+            }
+        }, "firefly-lan-scan").start();
     }
 
     /**
@@ -464,12 +682,121 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void saveServerUrl(String raw) {
             try {
-                final String url = normalizeServerUrl(raw);
-                if (url.isEmpty()) return;
-                currentUrl = url;
-                if (prefs == null) prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-                prefs.edit().putString(KEY_SERVER_URL, url).apply();
+                final String url = persistConnState(raw, null, null, null);
+                if (!url.isEmpty()) currentUrl = url;
             } catch (Throwable ignored) { }
+        }
+
+        /** 网页连接方式页保存服务器地址并记录连接方式与已填地址（供无法连接页面预填/自动连接使用） */
+        @JavascriptInterface
+        public void saveServerUrlWithMode(String raw, String mode, String tsAddr, String pubAddr) {
+            try {
+                final String url = persistConnState(raw, mode, tsAddr, pubAddr);
+                if (!url.isEmpty()) currentUrl = url;
+            } catch (Throwable ignored) { }
+        }
+
+        /** 无法连接主机页 / 首次启动的连接设置页：读取已保存的连接方式与地址 */
+        @JavascriptInterface
+        public String getSetupState() {
+            try {
+                if (prefs == null) prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+                JSONObject o = new JSONObject();
+                String cur = "";
+                try { cur = prefs.getString(KEY_SERVER_URL, ""); } catch (Throwable ignored) { }
+                if (isSetupPlaceholder(cur)) cur = "";
+                String mode = "auto";
+                try { mode = prefs.getString(KEY_CONN_MODE, "auto"); } catch (Throwable ignored) { }
+                if (!mode.equals("lan") && !mode.equals("ts") && !mode.equals("pub")) mode = "auto";
+                o.put("url", cur);
+                o.put("mode", mode);
+                o.put("ts", prefs.getString(KEY_TS_URL, ""));
+                o.put("pub", prefs.getString(KEY_PUB_URL, ""));
+                boolean canBack = lastErrorDesc != null && !lastErrorDesc.isEmpty();
+                o.put("canBack", canBack);
+                o.put("title", canBack ? "修改连接方式" : "连接主机");
+                return o.toString();
+            } catch (Throwable e) {
+                return "{}";
+            }
+        }
+
+        /** 连接设置页：保存并连接指定线路 */
+        @JavascriptInterface
+        public void connectServer(String rawUrl, String mode, String tsAddr, String pubAddr) {
+            final String url = persistConnState(rawUrl, mode, tsAddr, pubAddr);
+            if (url.isEmpty()) return;
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    lastErrorDesc = "";
+                    setupPageOpen = false;
+                    loadServerUrl(url);
+                }
+            });
+        }
+
+        /** 无法连接主机页：自动探测已保存的 Tailscale / 公网 / 当前地址，连接第一个可用的线路 */
+        @JavascriptInterface
+        public void autoConnect() {
+            if (autoConnectRunning) return;
+            autoConnectRunning = true;
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        if (prefs == null) prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+                        List<String> cands = new ArrayList<String>();
+                        for (String k : new String[]{ KEY_TS_URL, KEY_PUB_URL, KEY_SERVER_URL }) {
+                            String v = "";
+                            try { v = prefs.getString(k, ""); } catch (Throwable ignored) { }
+                            if (isSetupPlaceholder(v)) continue;
+                            String n = normalizeServerUrl(v);
+                            if (!n.isEmpty() && !cands.contains(n)) cands.add(n);
+                        }
+                        String picked = "";
+                        for (String c : cands) {
+                            if (probeServerUrl(c, 1300)) { picked = c; break; }
+                        }
+                        if (!picked.isEmpty()) {
+                            final String target = picked;
+                            persistConnState(target, "auto", null, null);
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    lastErrorDesc = "";
+                                    setupPageOpen = false;
+                                    loadServerUrl(target);
+                                }
+                            });
+                        } else {
+                            final String msg = cands.isEmpty()
+                                    ? "没有已保存的服务器地址，请选择其他连接方式"
+                                    : "未能连接到已保存的线路，请检查主机或使用其他连接方式";
+                            evalSetupJs("window.__fireflyAutoResult && window.__fireflyAutoResult(" + JSONObject.quote(msg) + ")");
+                        }
+                    } catch (Throwable e) {
+                        evalSetupJs("window.__fireflyAutoResult && window.__fireflyAutoResult(" + JSONObject.quote("自动连接失败，请选择其他连接方式") + ")");
+                    } finally {
+                        autoConnectRunning = false;
+                    }
+                }
+            }, "firefly-auto-connect").start();
+        }
+
+        /** 连接设置页：搜索同一内网中的服务端（结果异步回调 window.__fireflyLanResult） */
+        @JavascriptInterface
+        public void requestLanScan() {
+            startLanScan();
+        }
+
+        /** 连接设置页：返回无法连接主机页 / 首次启动时返回错误页 */
+        @JavascriptInterface
+        public void closeSetup() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    setupPageOpen = false;
+                    String d = lastErrorDesc == null || lastErrorDesc.isEmpty() ? "请选择连接方式" : lastErrorDesc;
+                    showErrorPage(d);
+                }
+            });
         }
 
         /** 缓存远程开机配置（设置页读取 /api/wol 后调用），主机离线时错误页可直接从手机发唤醒包 */
@@ -1115,6 +1442,8 @@ public class MainActivity extends Activity {
     }
 
     private void showErrorPage(String desc) {
+        lastErrorDesc = desc == null ? "" : desc;
+        setupPageOpen = false;
         String target = currentUrl != null && !currentUrl.isEmpty() ? currentUrl : DEFAULT_URL;
         String wolMac = "";
         try {
@@ -1136,7 +1465,7 @@ public class MainActivity extends Activity {
                 + "@media (prefers-color-scheme: light){body{background:#ffffff;color:#14161a}p,.wolhint{color:#69707b}"
                 + "a{background:#2f6fe0;color:#fff}a.ghost{background:#ebeef1;color:#14161a}a.wake{background:#2f6f57;color:#fff}}</style></head><body><div>"
                 + "<h2>无法连接主机</h2><p>" + TextUtils.htmlEncode(target) + "<br>"
-                + TextUtils.htmlEncode(desc) + "<br>请确认手机与主机在同一 Wi-Fi（内网直连）或已连接 Tailscale，且主机上的云游戏服务端正在运行。</p>"
+                + TextUtils.htmlEncode(desc) + "<br>请确认手机与主机在同一 Wi-Fi（内网连接）、Tailscale 在线或公网地址可访问，且主机上的远程游戏服务端正在运行。</p>"
                 + "<a href='" + target + "'>重新连接</a>"
                 + wolHtml
                 + "<a class='ghost' href='firefly://setup'>修改主机地址</a></div></body></html>";
@@ -1171,6 +1500,12 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (customView != null || customWrapper != null) {
             hideCustomViewInternal();
+            return;
+        }
+        if (setupPageOpen) {
+            setupPageOpen = false;
+            String d = lastErrorDesc == null || lastErrorDesc.isEmpty() ? "请选择连接方式" : lastErrorDesc;
+            showErrorPage(d);
             return;
         }
         if (webView != null && webView.canGoBack()) {

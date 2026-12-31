@@ -523,9 +523,13 @@
       if (inp) inp.value = url;
       setConnMsg(detail, kind, '');
     }
-    // 同步到原生壳：下次启动 / 离线仍使用这个地址
+    // 同步到原生壳：下次启动 / 离线仍使用这个地址，并记录当前连接方式与已保存地址
     try {
-      if (window.FireflyNative && typeof window.FireflyNative.saveServerUrl === 'function') {
+      const tsSaved = (function () { try { return localStorage.getItem(CONN_STORAGE_KEYS.ts) || ''; } catch (_) { return ''; } })();
+      const pubSaved = (function () { try { return localStorage.getItem(CONN_STORAGE_KEYS.pub) || ''; } catch (_) { return ''; } })();
+      if (window.FireflyNative && typeof window.FireflyNative.saveServerUrlWithMode === 'function') {
+        window.FireflyNative.saveServerUrlWithMode(url, kind, tsSaved, pubSaved);
+      } else if (window.FireflyNative && typeof window.FireflyNative.saveServerUrl === 'function') {
         window.FireflyNative.saveServerUrl(url);
       }
     } catch (_) { /* ignore */ }

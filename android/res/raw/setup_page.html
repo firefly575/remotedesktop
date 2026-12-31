@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>修改连接方式 · 远程游戏</title>
+<style>
+:root{color-scheme:dark;--bg:#000000;--card:#111214;--surface2:#1a1c1f;--surface3:#24272c;--sunken:#0b0c0e;--input:#0b0c0e;--line:#26292e;--text:#ededf0;--text-soft:#d4d7de;--muted:#969aa4;--chip-text:#c3c9de;--accent:#4c86f0;--red:#e5646e}
+@media (prefers-color-scheme: light){:root{color-scheme:light;--bg:#ffffff;--card:#f5f6f7;--surface2:#ebeef1;--surface3:#dfe3e8;--sunken:#f0f2f4;--input:#ffffff;--line:#d9dce2;--text:#14161a;--text-soft:#333840;--muted:#69707b;--chip-text:#4e5664;--accent:#2f6fe0;--red:#c93441}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{min-height:100%;margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"PingFang SC","MiSans","HarmonyOS Sans SC","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+body{padding:calc(14px + env(safe-area-inset-top,0px)) 14px calc(22px + env(safe-area-inset-bottom,0px));display:flex;justify-content:center}
+.wrap{width:100%;max-width:460px}
+.page-head{display:flex;align-items:center;gap:10px;margin:2px 2px 12px;min-height:40px}
+.back-btn{appearance:none;border:none;background:var(--surface2);color:var(--text);border-radius:8px;padding:8px 11px;font-size:13px;font-weight:500;font-family:inherit;flex:none}
+.back-btn:active{background:var(--surface3)}
+.page-title{min-width:0}
+.kicker{display:block;font-size:10.5px;letter-spacing:1px;color:var(--muted);margin-bottom:2px}
+.page-title h1{margin:0;font-size:19px;font-weight:650;line-height:1.25}
+.set-card{background:var(--card);border-radius:12px;padding:14px;border:none}
+.set-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:12px}
+.set-card-head h2{margin:0 0 5px;font-size:15px;font-weight:600}
+.set-card-sub{margin:0;font-size:11.5px;line-height:1.55;color:var(--muted)}
+.set-pill{flex:none;max-width:42%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--chip-text);background:var(--surface2);border-radius:999px;padding:4px 9px;font-size:11px;margin-top:1px}
+.conn-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.keymode-card{appearance:none;cursor:pointer;text-align:left;display:flex;flex-direction:column;gap:4px;padding:11px 12px;border-radius:9px;border:none;background:var(--surface2);color:var(--text-soft);font-family:inherit;transition:background .15s;min-height:62px}
+.keymode-card:not(:disabled):active{background:var(--surface3)}
+.keymode-card.active,.keymode-card.active:active{background:var(--accent);color:#fff}
+.keymode-name{font-size:13px;font-weight:600;line-height:1.3}
+.keymode-desc{font-size:10.5px;line-height:1.45;color:var(--muted)}
+.keymode-card.active .keymode-desc{color:rgba(255,255,255,.82)}
+.conn-detail{margin-top:12px;padding:12px;border-radius:9px;background:var(--sunken);display:flex;flex-direction:column;gap:10px}
+.conn-pane{display:flex;flex-direction:column;gap:10px}
+.conn-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.conn-tip{font-size:11.5px;line-height:1.5;color:var(--muted)}
+.conn-msg{color:var(--red)}
+.conn-servers{display:flex;flex-direction:column;gap:6px;max-height:190px;overflow-y:auto}
+.conn-server{appearance:none;cursor:pointer;text-align:left;width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 11px;border-radius:8px;border:none;background:var(--surface2);color:var(--text);font-family:inherit;font-size:13px;font-weight:500}
+.conn-server.selected{background:var(--accent);color:#fff}
+.conn-server .cs-host{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+.conn-server .cs-state{flex:none;font-size:11px;color:var(--muted)}
+.conn-server.selected .cs-state{color:rgba(255,255,255,.85)}
+.btn{appearance:none;cursor:pointer;border:none;border-radius:8px;padding:9px 14px;font-family:inherit;font-size:13px;font-weight:600;line-height:1.2}
+.btn.sm{padding:8px 13px;font-size:12.5px}
+.btn.primary{background:var(--accent);color:#fff}
+.btn.primary:disabled{opacity:.45;cursor:default}
+.btn.ghost{background:var(--surface2);color:var(--text)}
+.btn.ghost:disabled{opacity:.55}
+.btn.ghost:active{background:var(--surface3)}
+.conn-connect{align-self:flex-start}
+.conn-pane .btn.primary{align-self:flex-start}
+.conn-field{display:flex;flex-direction:column;gap:6px}
+.conn-field>span{font-size:12px;color:var(--muted)}
+.conn-field input{width:100%;outline:none;padding:10px 11px;border-radius:8px;background:var(--input);border:1px solid var(--line);color:var(--text);font-family:inherit;font-size:15px;line-height:1.4}
+.conn-field input:focus{border-color:var(--accent)}
+.conn-field input::placeholder{color:var(--muted);opacity:.65}
+.busy .keymode-card{pointer-events:none;opacity:.6}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="page-head">
+    <button class="back-btn" id="btnBack" type="button" hidden>‹ 返回</button>
+    <div class="page-title">
+      <span class="kicker">连接主机</span>
+      <h1 id="pageTitle">修改连接方式</h1>
+    </div>
+  </header>
+  <section class="set-card">
+    <div class="set-card-head">
+      <div>
+        <h2>连接方式</h2>
+        <p class="set-card-sub">选择连接主机的线路。内网连接可查找同一内网中的服务器；Tailscale 与公网连接填写地址后保存并连接。</p>
+      </div>
+      <span class="set-pill" id="connHint">自动</span>
+    </div>
+    <div class="keymode-grid conn-grid" id="connModeOpts">
+      <button class="keymode-card active" data-cmode="auto" type="button"><span class="keymode-name">自动</span><span class="keymode-desc">自动选择可用线路</span></button>
+      <button class="keymode-card" data-cmode="lan" type="button"><span class="keymode-name">内网连接</span><span class="keymode-desc">同一 Wi-Fi 下局域网直连</span></button>
+      <button class="keymode-card" data-cmode="ts" type="button"><span class="keymode-name">Tailscale 连接</span><span class="keymode-desc">填写 Tailscale IP 连接</span></button>
+      <button class="keymode-card" data-cmode="pub" type="button"><span class="keymode-name">公网连接</span><span class="keymode-desc">通过公网 IP 或域名连接</span></button>
+    </div>
+    <div class="conn-detail" id="connDetail" hidden>
+      <div class="conn-pane" data-pane="lan" hidden>
+        <div class="conn-row">
+          <button class="btn ghost sm" type="button" id="btnDiscover">查找服务器</button>
+          <span class="conn-tip" id="lanTip">搜索同一内网中的服务器</span>
+        </div>
+        <div class="conn-servers" id="lanServers" hidden></div>
+        <button class="btn primary sm conn-connect" type="button" id="btnLanConnect" disabled>连接</button>
+      </div>
+      <div class="conn-pane" data-pane="ts" hidden>
+        <label class="conn-field"><span>Tailscale IP 地址</span><input id="tsInput" type="text" placeholder="例如 100.64.0.1" autocomplete="off" spellcheck="false"></label>
+        <div class="conn-tip conn-msg" id="tsMsg" hidden></div>
+        <button class="btn primary sm" type="button" id="btnTsSave">保存并连接</button>
+      </div>
+      <div class="conn-pane" data-pane="pub" hidden>
+        <label class="conn-field"><span>公网 IP 或域名</span><input id="pubInput" type="text" placeholder="例如 example.com 或 1.2.3.4" autocomplete="off" spellcheck="false"></label>
+        <div class="conn-tip conn-msg" id="pubMsg" hidden></div>
+        <button class="btn primary sm" type="button" id="btnPubSave">保存并连接</button>
+      </div>
+    </div>
+    <div class="conn-tip conn-msg" id="autoMsg" hidden style="margin-top:10px"></div>
+  </section>
+</div>
+<script>
+(function(){
+'use strict';
+var S={url:'',mode:'auto',ts:'',pub:'',canBack:false,lanServers:[],lanSelected:'',scanning:false,searched:false,busy:false};
+function bridge(){return window.FireflyNative||null;}
+function q(id){return document.getElementById(id);}
+function setMsg(el,text){if(!el)return;el.textContent=text||'';el.hidden=!text;}
+function buildEndpoint(raw){
+  var s=String(raw||'').trim().replace(/\s+/g,'');
+  if(!s)return '';
+  if(!/^https?:\/\//i.test(s))s='https://'+s;
+  try{
+    var u=new URL(s);
+    if(u.protocol!=='http:'&&u.protocol!=='https:')return '';
+    if(!u.hostname)return '';
+    var ipv4=/^\d{1,3}(\.\d{1,3}){3}$/.test(u.hostname);
+    if(u.protocol==='https:'&&!u.port&&ipv4)u.port='9443';
+    u.pathname='/';u.search='';u.hash='';
+    return u.toString();
+  }catch(e){return '';}
+}
+function updateMode(){
+  var mode=S.mode;
+  document.querySelectorAll('#connModeOpts .keymode-card').forEach(function(c){
+    c.classList.toggle('active',c.dataset.cmode===mode);
+  });
+  var detail=q('connDetail');
+  var show=(mode==='lan'||mode==='ts'||mode==='pub');
+  detail.hidden=!show;
+  detail.querySelectorAll('[data-pane]').forEach(function(p){
+    p.hidden=p.dataset.pane!==mode;
+  });
+  q('connHint').textContent=mode==='lan'?'内网连接':mode==='ts'?'Tailscale 连接':mode==='pub'?'公网连接':'自动';
+  q('btnBack').hidden=!S.canBack;
+  document.body.classList.toggle('busy',!!S.busy);
+}
+function renderLan(){
+  var servers=S.lanServers||[];
+  var tip=q('lanTip');
+  if(S.scanning)tip.textContent='正在搜索同一内网中的服务器…';
+  else if(servers.length)tip.textContent='找到 '+servers.length+' 个内网服务器，请选择后连接';
+  else if(S.searched)tip.textContent='未发现同一内网中的服务器，请确认手机与主机在同一 Wi-Fi，且主机服务端正在运行';
+  else tip.textContent='搜索同一内网中的服务器';
+  var list=q('lanServers');
+  list.innerHTML='';
+  if(!S.scanning&&servers.length){
+    list.hidden=false;
+    servers.forEach(function(sv){
+      var b=document.createElement('button');
+      b.type='button';
+      b.className='conn-server'+(sv.url===S.lanSelected?' selected':'');
+      var h=document.createElement('span');
+      h.className='cs-host';
+      h.textContent=sv.host||sv.url;
+      var st=document.createElement('span');
+      st.className='cs-state';
+      st.textContent='可连接';
+      b.appendChild(h);
+      b.appendChild(st);
+      b.addEventListener('click',function(){S.lanSelected=sv.url;renderLan();});
+      list.appendChild(b);
+    });
+  }else{
+    list.hidden=true;
+  }
+  q('btnLanConnect').disabled=!S.lanSelected||S.scanning;
+  q('btnDiscover').disabled=!!S.scanning;
+}
+function connect(url,mode){
+  var br=bridge();
+  if(!br||typeof br.connectServer!=='function')return;
+  S.url=url;S.mode=mode;
+  setMsg(q('tsMsg'),'');setMsg(q('pubMsg'),'');setMsg(q('autoMsg'),'');
+  try{
+    br.connectServer(url,mode,S.ts||'',S.pub||'');
+  }catch(e){
+    setMsg(mode==='ts'?q('tsMsg'):mode==='pub'?q('pubMsg'):q('autoMsg'),'保存失败，请重试');
+  }
+}
+function autoConnect(){
+  var br=bridge();
+  if(!br||typeof br.autoConnect!=='function'){
+    setMsg(q('autoMsg'),'当前版本不支持自动连接');
+    return;
+  }
+  S.busy=true;
+  updateMode();
+  setMsg(q('autoMsg'),'正在自动选择已保存的可用线路…');
+  try{br.autoConnect();}catch(e){
+    S.busy=false;updateMode();setMsg(q('autoMsg'),'自动连接失败，请选择其他连接方式');
+  }
+}
+window.__fireflyAutoResult=function(msg){
+  S.busy=false;
+  updateMode();
+  setMsg(q('autoMsg'),msg||'未能自动连接，请选择其他连接方式');
+};
+function selectMode(mode){
+  if(S.busy)return;
+  S.mode=mode;
+  setMsg(q('tsMsg'),'');setMsg(q('pubMsg'),'');setMsg(q('autoMsg'),'');
+  updateMode();
+  if(mode==='auto')autoConnect();
+  else if(mode==='lan')renderLan();
+  else if(mode==='ts'&&!q('tsInput').value&&S.ts)q('tsInput').value=S.ts;
+  else if(mode==='pub'&&!q('pubInput').value&&S.pub)q('pubInput').value=S.pub;
+}
+function saveTs(){
+  var inp=q('tsInput');
+  var raw=inp.value.trim();
+  if(!raw){setMsg(q('tsMsg'),'请填写 Tailscale IP 地址');inp.focus();return;}
+  var url=buildEndpoint(raw);
+  if(!url){setMsg(q('tsMsg'),'地址格式不正确，请重新输入');inp.focus();return;}
+  S.ts=url;inp.value=url;
+  connect(url,'ts');
+}
+function savePub(){
+  var inp=q('pubInput');
+  var raw=inp.value.trim();
+  if(!raw){setMsg(q('pubMsg'),'请填写公网 IP 或域名');inp.focus();return;}
+  var url=buildEndpoint(raw);
+  if(!url){setMsg(q('pubMsg'),'地址格式不正确，请重新输入');inp.focus();return;}
+  S.pub=url;inp.value=url;
+  connect(url,'pub');
+}
+function discoverLan(){
+  if(S.scanning)return;
+  var br=bridge();
+  if(!br||typeof br.requestLanScan!=='function'){
+    setMsg(q('autoMsg'),'当前版本不支持查找服务器');
+    return;
+  }
+  S.scanning=true;S.searched=false;S.lanServers=[];S.lanSelected='';
+  setMsg(q('autoMsg'),'');
+  renderLan();
+  try{br.requestLanScan();}catch(e){
+    S.scanning=false;S.searched=true;renderLan();
+  }
+}
+window.__fireflyLanResult=function(json){
+  try{
+    var r=typeof json==='string'?JSON.parse(json):json;
+    S.scanning=false;S.searched=true;
+    if(r&&r.ok&&Array.isArray(r.servers)){
+      S.lanServers=r.servers;
+      S.lanSelected=r.servers.length?r.servers[0].url:'';
+    }else{
+      S.lanServers=[];S.lanSelected='';
+      setMsg(q('autoMsg'),(r&&r.error)||'搜索失败');
+    }
+  }catch(e){
+    S.scanning=false;S.searched=true;S.lanServers=[];S.lanSelected='';
+    setMsg(q('autoMsg'),'搜索失败');
+  }
+  renderLan();
+};
+function init(){
+  var st={};
+  try{
+    var br=bridge();
+    if(br&&typeof br.getSetupState==='function')st=JSON.parse(br.getSetupState()||'{}');
+  }catch(e){st={};}
+  S.url=st.url||'';
+  S.mode=(st.mode==='lan'||st.mode==='ts'||st.mode==='pub')?st.mode:'auto';
+  S.ts=st.ts||'';
+  S.pub=st.pub||'';
+  S.canBack=!!st.canBack;
+  q('pageTitle').textContent=st.title||(S.canBack?'修改连接方式':'连接主机');
+  q('tsInput').value=S.ts;
+  q('pubInput').value=S.pub;
+  document.querySelectorAll('#connModeOpts .keymode-card').forEach(function(c){
+    c.addEventListener('click',function(){selectMode(c.dataset.cmode);});
+  });
+  q('btnDiscover').addEventListener('click',discoverLan);
+  q('btnLanConnect').addEventListener('click',function(){
+    if(!S.lanSelected)return;
+    connect(S.lanSelected,'lan');
+  });
+  q('btnTsSave').addEventListener('click',saveTs);
+  q('btnPubSave').addEventListener('click',savePub);
+  q('tsInput').addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();saveTs();}});
+  q('pubInput').addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();savePub();}});
+  q('btnBack').addEventListener('click',function(){
+    var br=bridge();
+    if(br&&typeof br.closeSetup==='function')br.closeSetup();
+  });
+  updateMode();
+  renderLan();
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);
+else init();
+})();
+</script>
+</body>
+</html>
